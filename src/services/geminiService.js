@@ -1,6 +1,8 @@
 import { GoogleGenAI, Type } from '@google/genai';
 import { SentenceBoundarySplitter } from './speechService.js';
 import { retrieve } from './memory_retriever.js';
+import { processRepeatAsk, cacheRepeatAnswer } from './repeatAskService.js';
+import { prependWarmPhrase, UNKNOWN_INTENT_KEY } from '../utils/repeatAsk.js';
 
 /**
  * ----------------------------------------------------------------------------
@@ -491,6 +493,7 @@ export const checkFastPath = (transcript = '', lang = 'en-US') => {
     return {
       handled: true,
       intent: 'medication_factual',
+      entityName: matchedMed.name,
       reply,
       actionTrigger: { type: 'NONE', targetId: matchedMed.id },
     };
@@ -551,6 +554,8 @@ export const checkFastPath = (transcript = '', lang = 'en-US') => {
       return {
         handled: true,
         intent: 'memory_vault',
+        personId: matchedFamily.id,
+        entityName: matchedFamily.name,
         reply: `${matchedFamily.name} is your ${matchedFamily.relationship}. ${matchedFamily.note || ''}`.trim(),
         actionTrigger: { type: 'NONE', targetId: null },
       };
@@ -560,6 +565,7 @@ export const checkFastPath = (transcript = '', lang = 'en-US') => {
       return {
         handled: true,
         intent: 'appointment',
+        entityName: ctx.profile.doctor || 'Doctor',
         reply: `${ctx.profile.doctor} is your primary physician.`,
         actionTrigger: { type: 'NONE', targetId: null },
       };
@@ -1231,19 +1237,32 @@ export async function handleVoice(transcript, options = {}) {
   const fastPathResult = checkFastPath(cleanText, lang);
   if (fastPathResult) {
     logger.markFastPath(fastPathResult.intent);
+    const repeatMeta = await processRepeatAsk(
+      {
+        routeResult: fastPathResult,
+        entityName: fastPathResult.entityName || null,
+        nowUTC: options.nowUTC,
+      },
+      options.repeatDeps
+    );
+    const finalReply = prependWarmPhrase(fastPathResult.reply, repeatMeta.repeatCount);
     if (typeof onSentence === 'function') {
-      onSentence(fastPathResult.reply);
+      onSentence(finalReply);
     }
     if (typeof onToken === 'function') {
-      onToken(fastPathResult.reply, fastPathResult.reply);
+      onToken(finalReply, finalReply);
     }
     return {
       intent: fastPathResult.intent,
-      reply: fastPathResult.reply,
+      reply: finalReply,
       actionTrigger: fastPathResult.actionTrigger || { type: 'NONE', targetId: null },
       fastPath: true,
       retrievedFactIds: [],
       retrievalMs: 0,
+      intentKey: repeatMeta.key,
+      repeatCount: repeatMeta.repeatCount,
+      isRepeat: repeatMeta.isRepeat,
+      shouldFlag: repeatMeta.shouldFlag,
       logger,
     };
   }
@@ -1287,8 +1306,53 @@ export async function handleVoice(transcript, options = {}) {
 
   const promptWithContext = `QUESTION:\n${cleanText}\n\n${contextBlock}`;
 
+  const preRouteResult = {
+    intent: options.intentKey || 'assistant_response',
+    retrievedFactIds: factIds,
+  };
+  const repeatMeta = await processRepeatAsk(
+    {
+      routeResult: preRouteResult,
+      nowUTC: options.nowUTC,
+    },
+    options.repeatDeps
+  );
+
+  if (repeatMeta.isRepeat && repeatMeta.cachedAnswer) {
+    const finalReply = prependWarmPhrase(repeatMeta.cachedAnswer, repeatMeta.repeatCount);
+    if (typeof onSentence === 'function') {
+      onSentence(finalReply);
+    }
+    if (typeof onToken === 'function') {
+      onToken(finalReply, finalReply);
+    }
+    return {
+      intent: 'assistant_response',
+      reply: finalReply,
+      model: 'repeat-cache',
+      fallbackTriggered: false,
+      errorType: null,
+      statusCode: 200,
+      failureReason: null,
+      ttftMs: 0,
+      totalLatencyMs: retrievalDurationMs,
+      finishReason: 'STOP',
+      usageMetadata: null,
+      actionTrigger: { type: 'NONE', targetId: null },
+      fastPath: false,
+      retrievedFactIds: factIds,
+      retrievalMs: retrievalDurationMs,
+      intentKey: repeatMeta.key,
+      repeatCount: repeatMeta.repeatCount,
+      isRepeat: repeatMeta.isRepeat,
+      shouldFlag: repeatMeta.shouldFlag,
+      logger,
+    };
+  }
+
   // Guaranteed SOS path: if emergency words detected, still allow SOS alert if call_llm fails or returns canned
-  const result = await call_llm(promptWithContext, {
+  const llmRunner = typeof options.callLlmFn === 'function' ? options.callLlmFn : call_llm;
+  const result = await llmRunner(promptWithContext, {
     systemInstruction: SYSTEM_PROMPT,
     onToken,
     onSentence,
@@ -1311,9 +1375,16 @@ export async function handleVoice(transcript, options = {}) {
     };
   }
 
+  if (result.model !== 'canned' && repeatMeta.key !== UNKNOWN_INTENT_KEY && result.text) {
+    await cacheRepeatAnswer(repeatMeta.key, result.text, options.nowUTC, options.repeatDeps);
+  }
+
+  const finalLlmReply =
+    result.model !== 'canned' ? prependWarmPhrase(result.text, repeatMeta.repeatCount) : result.text;
+
   return {
     intent: result.model === 'canned' ? 'unknown' : 'assistant_response',
-    reply: result.text,
+    reply: finalLlmReply,
     model: result.model,
     fallbackTriggered: Boolean(result.fallbackTriggered),
     errorType: result.errorType || null,
@@ -1327,6 +1398,10 @@ export async function handleVoice(transcript, options = {}) {
     fastPath: false,
     retrievedFactIds: factIds,
     retrievalMs: retrievalDurationMs,
+    intentKey: repeatMeta.key,
+    repeatCount: repeatMeta.repeatCount,
+    isRepeat: repeatMeta.isRepeat,
+    shouldFlag: repeatMeta.shouldFlag,
     logger,
   };
 }

@@ -17,6 +17,7 @@ import MedicationScheduleManager from './MedicationScheduleManager.jsx';
 import AppointmentManager from './AppointmentManager.jsx';
 import MemoryVaultManager from './MemoryVaultManager.jsx';
 import DailyDigestCard from './DailyDigestCard.jsx';
+import TodaysPatternsCard from './TodaysPatternsCard.jsx';
 import {
   subscribeToProfile,
   saveProfileData,
@@ -33,6 +34,10 @@ import {
 } from '../../services/caretakerService.js';
 import { buildRestockAlerts } from '../../utils/medicinePrediction.js';
 import { subscribeToDigests, previewYesterdayDigest } from '../../services/digestService.js';
+import {
+  subscribeToCaregiverFlags,
+  acknowledgeCaregiverFlag,
+} from '../../services/repeatAskService.js';
 
 export const CaretakerDashboard = ({ onProfileUpdated }) => {
   const [activeTab, setActiveTab] = useState('adherence');
@@ -40,6 +45,7 @@ export const CaretakerDashboard = ({ onProfileUpdated }) => {
   const [medications, setMedications] = useState([]);
   const [appointments, setAppointments] = useState([]);
   const [digests, setDigests] = useState([]);
+  const [caregiverFlags, setCaregiverFlags] = useState([]);
 
   const [isLoading, setIsLoading] = useState(true);
   const [isLiveFirestore, setIsLiveFirestore] = useState(false);
@@ -73,11 +79,16 @@ export const CaretakerDashboard = ({ onProfileUpdated }) => {
       setDigests(data);
     });
 
+    const unsubFlags = subscribeToCaregiverFlags((data) => {
+      setCaregiverFlags(data);
+    });
+
     return () => {
       unsubProfile();
       unsubMeds();
       unsubApts();
       unsubDigests();
+      unsubFlags();
     };
   }, []);
 
@@ -343,6 +354,11 @@ export const CaretakerDashboard = ({ onProfileUpdated }) => {
               ))}
             </div>
           </section>
+
+          <TodaysPatternsCard
+            flags={caregiverFlags}
+            onAcknowledge={acknowledgeCaregiverFlag}
+          />
 
           <nav
             aria-label="Caretaker Sections"

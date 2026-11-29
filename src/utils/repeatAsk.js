@@ -2,6 +2,12 @@ export const DEFAULT_TIMEZONE = 'Asia/Kolkata';
 export const UNKNOWN_INTENT_KEY = 'chat:other';
 export const REPEAT_FLAG_THRESHOLD = 4;
 
+export const WARM_PHRASES = [
+  'Of course.',
+  'Happy to help with that.',
+  'Sure.',
+];
+
 const INTENT_KEY_MAP = {
   time_date: 'ask_time',
   emergency: 'ask_emergency',
@@ -11,6 +17,17 @@ const INTENT_KEY_MAP = {
   appointment: 'ask_appointment',
   call_family: 'ask_call_family',
   symptom: 'ask_symptom',
+};
+
+const INTENT_LABELS = {
+  ask_time: 'time of day',
+  ask_meds: 'medicines',
+  ask_person: 'family member',
+  ask_appointment: 'appointments',
+  ask_emergency: 'emergency help',
+  ask_call_family: 'calling family',
+  ask_symptom: 'how they are feeling',
+  ask_fact: 'personal details',
 };
 
 /**
@@ -54,6 +71,14 @@ export function normalizeIntentKey(routeResult) {
     return rawIntent;
   }
 
+  // RAG-backed assistant response with retrieved fact IDs
+  if (rawIntent === 'assistant_response' && Array.isArray(routeResult.retrievedFactIds) && routeResult.retrievedFactIds.length > 0) {
+    const topFactId = String(routeResult.retrievedFactIds[0]).trim();
+    if (topFactId.startsWith('fm-')) return `ask_person:${topFactId}`;
+    if (topFactId.startsWith('med-')) return `ask_meds:${topFactId}`;
+    if (topFactId) return `ask_fact:${topFactId}`;
+  }
+
   const mappedBase = INTENT_KEY_MAP[rawIntent];
   if (!mappedBase) {
     return UNKNOWN_INTENT_KEY;
@@ -70,6 +95,39 @@ export function normalizeIntentKey(routeResult) {
   }
 
   return mappedBase;
+}
+
+/**
+ * Format a human-friendly label for caregiver pattern cards from a normalized key.
+ *
+ * @param {string} key
+ * @param {{ entityName?: string }} [context]
+ * @returns {string}
+ */
+export function formatIntentLabel(key, context = {}) {
+  if (!key || typeof key !== 'string') return 'daily routine';
+  if (context?.entityName && typeof context.entityName === 'string' && context.entityName.trim()) {
+    return context.entityName.trim();
+  }
+  const [base] = key.split(':');
+  return INTENT_LABELS[base] || 'daily routine';
+}
+
+/**
+ * Prepend one short warm phrase when repeatCount >= 3, rotating among 3 variants.
+ * Never points out repetition.
+ *
+ * @param {string} reply
+ * @param {number} repeatCount
+ * @returns {string}
+ */
+export function prependWarmPhrase(reply, repeatCount) {
+  const baseReply = typeof reply === 'string' ? reply : '';
+  if (!Number.isFinite(repeatCount) || repeatCount < 3) {
+    return baseReply;
+  }
+  const phrase = WARM_PHRASES[(repeatCount - 3) % WARM_PHRASES.length];
+  return baseReply ? `${phrase} ${baseReply}` : phrase;
 }
 
 /**
