@@ -17,7 +17,7 @@ import { sendEmergencyEmailAlert } from '../../services/email.js';
 import { logActivityEvent, logSosTriggered } from '../../services/loggingService.js';
 import { SUPPORTED_LANGUAGES, getTranslation } from '../../utils/multilingual.js';
 
-export const SeniorVoiceAssistant = forwardRef(({ onAssistantResponse, onListeningChange, onInputFocusChange }, ref) => {
+export const SeniorVoiceAssistant = forwardRef(({ onAssistantResponse, onListeningChange, onInputFocusChange, onProcessingChange, onRoutineDone }, ref) => {
   const [isListening, setIsListening] = useState(false);
   const [transcript, setTranscript] = useState('');
   const [interimTranscript, setInterimTranscript] = useState('');
@@ -32,6 +32,10 @@ export const SeniorVoiceAssistant = forwardRef(({ onAssistantResponse, onListeni
   useEffect(() => {
     onListeningChange?.(isListening);
   }, [isListening, onListeningChange]);
+
+  useEffect(() => {
+    onProcessingChange?.(isProcessing);
+  }, [isProcessing, onProcessingChange]);
 
   // Subscribe to speech service fallback notifications
   useEffect(() => {
@@ -154,6 +158,8 @@ export const SeniorVoiceAssistant = forwardRef(({ onAssistantResponse, onListeni
             medSection.classList.remove('ring-4', 'ring-emeraldSuccess-400');
           }, 3500);
         }
+      } else if (intent === 'routine_done') {
+        onRoutineDone?.();
       }
 
       // If speech is disabled or synthesis not supported, mark done

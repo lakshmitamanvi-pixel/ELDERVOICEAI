@@ -3,6 +3,7 @@ import { SentenceBoundarySplitter } from './speechService.js';
 import { retrieve } from './memory_retriever.js';
 import { processRepeatAsk, cacheRepeatAnswer } from './repeatAskService.js';
 import { prependWarmPhrase, UNKNOWN_INTENT_KEY } from '../utils/repeatAsk.js';
+import { getRemainingRoutinesToday } from '../utils/routineSchedule.js';
 
 /**
  * ----------------------------------------------------------------------------
@@ -417,7 +418,7 @@ export const SYSTEM = SYSTEM_PROMPT; // Backward compatibility alias
 export const EMERGENCY_WORDS =
   /\b(help|emergency|urgent|right now|chest pain|can'?t breathe|cannot breathe|fell|fallen|ambulance|danger|sos)\b|बचाओ|मदद|सहायता|సహాయం|అత్యవసరం/i;
 
-export const checkFastPath = (transcript = '', lang = 'en-US') => {
+export const checkFastPath = (transcript = '', lang = 'en-US', extraContext = {}) => {
   if (!transcript || typeof transcript !== 'string') return null;
   const clean = transcript.trim();
   const lower = clean.toLowerCase();
@@ -570,6 +571,55 @@ export const checkFastPath = (transcript = '', lang = 'en-US') => {
         actionTrigger: { type: 'NONE', targetId: null },
       };
     }
+  }
+
+  // 5. "what do I have to do today?" rule -> remaining routines + pending meds, <= 4 items, plain words
+  if (
+    /\b(what do i have to do today|what('?s| is) left (to do )?today|what are my (routines|tasks|plans) today|what should i do today)\b/i.test(
+      lower
+    )
+  ) {
+    let routines = Array.isArray(extraContext.routines) ? extraContext.routines : [];
+    let routineLogs = Array.isArray(extraContext.routineLogs) ? extraContext.routineLogs : [];
+    if (routines.length === 0 && typeof localStorage !== 'undefined') {
+      try {
+        const rawR = localStorage.getItem('eldervoice_routines_data');
+        const rawL = localStorage.getItem('eldervoice_routine_logs_data');
+        if (rawR) routines = JSON.parse(rawR) || [];
+        if (rawL) routineLogs = JSON.parse(rawL) || [];
+      } catch (_) {}
+    }
+
+    const nowUTC = extraContext.nowUTC || new Date();
+    const remainingRoutines = getRemainingRoutinesToday(routines, routineLogs, nowUTC).map(
+      (r) => `${r.title} at ${r.scheduled_time}`
+    );
+    const pendingMeds = (ctx.medications || [])
+      .filter((m) => m.status !== 'confirmed')
+      .map((m) => `${m.name}${m.scheduleTime ? ` at ${m.scheduleTime}` : ''}`);
+
+    const combined = [...remainingRoutines, ...pendingMeds].slice(0, 4);
+    const reply =
+      combined.length > 0
+        ? `Today you still have ${combined.join(', ')}.`
+        : 'You have finished everything scheduled for today.';
+
+    return {
+      handled: true,
+      intent: 'routine_today',
+      reply,
+      actionTrigger: { type: 'NONE', targetId: null },
+    };
+  }
+
+  // 6. Voice "done" / "I did it" rule -> confirm active routine
+  if (/^(done|i did it|finished|all done|completed)[!.]?$/i.test(clean)) {
+    return {
+      handled: true,
+      intent: 'routine_done',
+      reply: 'Great job. Marking that as done.',
+      actionTrigger: { type: 'COMPLETE_ROUTINE', targetId: null },
+    };
   }
 
   return null;
@@ -1234,7 +1284,11 @@ export async function handleVoice(transcript, options = {}) {
   const cleanText = transcript.trim();
 
   // 1. FAST-PATH (No LLM): Check rules/keywords
-  const fastPathResult = checkFastPath(cleanText, lang);
+  const fastPathResult = checkFastPath(cleanText, lang, {
+    routines: options.routines,
+    routineLogs: options.routineLogs,
+    nowUTC: options.nowUTC,
+  });
   if (fastPathResult) {
     logger.markFastPath(fastPathResult.intent);
     const repeatMeta = await processRepeatAsk(

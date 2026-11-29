@@ -240,3 +240,35 @@ export function getNudgeState(routine, logs = [], nowUTC = new Date()) {
   );
   return alreadyFirstOrSnoozed ? 'none' : 'first';
 }
+
+/**
+ * Return today's remaining (not "done") routine occurrences in IST, sorted by time.
+ */
+export function getRemainingRoutinesToday(routines = [], logs = [], nowUTC = new Date()) {
+  const nowMs = nowUTC instanceof Date ? nowUTC.getTime() : new Date(nowUTC).getTime();
+  if (!Number.isFinite(nowMs) || !Array.isArray(routines)) {
+    return [];
+  }
+
+  const todayIST = getISTParts(nowMs).dateStr;
+  const remaining = [];
+
+  for (const routine of routines) {
+    if (!routine || routine.active === false) continue;
+    for (const occ of getScheduledOccurrencesForISTDate(routine, todayIST)) {
+      const matchingLogs = getLogsForOccurrence(logs, routine.id, occ.scheduledMs);
+      const isDone = matchingLogs.some((l) => l.status === 'done');
+      const isMissed = matchingLogs.some((l) => l.status === 'missed');
+      if (!isDone && !isMissed) {
+        remaining.push({
+          ...routine,
+          scheduled_at: occ.scheduledAt,
+          scheduled_time: occ.timeStr,
+          scheduledMs: occ.scheduledMs,
+        });
+      }
+    }
+  }
+
+  return remaining.sort((a, b) => a.scheduledMs - b.scheduledMs);
+}
