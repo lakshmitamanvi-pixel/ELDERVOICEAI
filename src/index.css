@@ -2,6 +2,42 @@
 @tailwind components;
 @tailwind utilities;
 
+:root {
+  --bg: #FFF8EE;
+  --text: #2B2B2B;
+  --text-muted: #57534E;
+  --card: #FFFFFF;
+  --header-start: #FFF8EE;
+  --header-end: #FFE8D1;
+
+  --meds-bg: #D9F2EE;
+  --meds-strong: #0F766E;
+  --meds-text: #115E59;
+
+  --family-bg: #FFE6CC;
+  --family-strong: #C2410C;
+  --family-text: #9A3412;
+
+  --memories-bg: #EBDDFB;
+  --memories-strong: #6D28D9;
+  --memories-text: #5B21B6;
+
+  --talk-bg: #D8E8FF;
+  --talk-strong: #1D4ED8;
+  --talk-text: #1E40AF;
+
+  --sos: #DC2626;
+  --sos-hover: #B91C1C;
+
+  --radius: 24px;
+  --shadow: 0 4px 14px rgba(0, 0, 0, 0.08);
+
+  --space-1: 8px;
+  --space-2: 12px;
+  --space-3: 16px;
+  --space-4: 24px;
+}
+
 @layer base {
   *,
   *::before,
@@ -16,8 +52,9 @@
   }
 
   body {
-    background-color: #FAF8F5;
-    color: #071B30;
+    background-color: var(--bg);
+    color: var(--text);
+    font-size: 1rem;
     font-family: system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Oxygen, Ubuntu, Cantarell, sans-serif;
     -webkit-font-smoothing: antialiased;
     -moz-osx-font-smoothing: grayscale;
@@ -33,13 +70,34 @@
   }
 
   *:focus-visible {
-    outline: 3px solid #0B2A4A;
+    outline: 3px solid var(--text);
     outline-offset: 3px;
   }
 
   button, input, select, textarea, a {
     touch-action: manipulation;
     max-width: 100%;
+  }
+}
+
+@keyframes seniorTileEnter {
+  from {
+    opacity: 0;
+    translate: 0 10px;
+  }
+  to {
+    opacity: 1;
+    translate: 0 0;
+  }
+}
+
+.senior-tile-enter {
+  animation: seniorTileEnter 200ms ease-out both;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .senior-tile-enter {
+    animation: none;
   }
 }
 
