@@ -14,9 +14,10 @@ import {
 } from '../../services/speechService.js';
 import { handleVoice, LatencyLogger, FILLER_TIMEOUT_MS } from '../../services/geminiService.js';
 import { sendEmergencyEmailAlert } from '../../services/email.js';
+import { logActivityEvent, logSosTriggered } from '../../services/loggingService.js';
 import { SUPPORTED_LANGUAGES, getTranslation } from '../../utils/multilingual.js';
 
-export const SeniorVoiceAssistant = forwardRef(({ onAssistantResponse, onListeningChange, onInputFocusChange }, ref) => {
+export const SeniorVoiceAssistant = forwardRef(({ onAssistantResponse, onListeningChange, onInputFocusChange, onProcessingChange, onRoutineDone }, ref) => {
   const [isListening, setIsListening] = useState(false);
   const [transcript, setTranscript] = useState('');
   const [interimTranscript, setInterimTranscript] = useState('');
@@ -31,6 +32,10 @@ export const SeniorVoiceAssistant = forwardRef(({ onAssistantResponse, onListeni
   useEffect(() => {
     onListeningChange?.(isListening);
   }, [isListening, onListeningChange]);
+
+  useEffect(() => {
+    onProcessingChange?.(isProcessing);
+  }, [isProcessing, onProcessingChange]);
 
   // Subscribe to speech service fallback notifications
   useEffect(() => {
@@ -48,8 +53,10 @@ export const SeniorVoiceAssistant = forwardRef(({ onAssistantResponse, onListeni
     };
   }, []);
 
-  const handleProcessVoiceInput = async (spokenText) => {
+  const handleProcessVoiceInput = async (spokenText, inputMode = 'voice') => {
     if (!spokenText || spokenText.trim().length === 0) return;
+
+    logActivityEvent(inputMode === 'chat' ? 'chat' : 'voice_query');
 
     // Cancel any ongoing audio output
     if (pipelineRef.current) {
@@ -133,6 +140,7 @@ export const SeniorVoiceAssistant = forwardRef(({ onAssistantResponse, onListeni
         }
 
         // Keep SOS path working: dispatch email alert to caregiver
+        logSosTriggered({ source: 'voice' });
         sendEmergencyEmailAlert({
           seniorName: 'Eleanor Vance',
           emergencyType: 'Voice SOS Intent: ' + spokenText,
@@ -150,6 +158,8 @@ export const SeniorVoiceAssistant = forwardRef(({ onAssistantResponse, onListeni
             medSection.classList.remove('ring-4', 'ring-emeraldSuccess-400');
           }, 3500);
         }
+      } else if (intent === 'routine_done') {
+        onRoutineDone?.();
       }
 
       // If speech is disabled or synthesis not supported, mark done
@@ -194,7 +204,7 @@ export const SeniorVoiceAssistant = forwardRef(({ onAssistantResponse, onListeni
         setInterimTranscript(result.interimTranscript);
 
         if (result.isFinal && result.transcript.trim().length > 0) {
-          await handleProcessVoiceInput(result.transcript);
+          await handleProcessVoiceInput(result.transcript, 'voice');
         }
       },
       (state, details) => {
@@ -226,12 +236,12 @@ export const SeniorVoiceAssistant = forwardRef(({ onAssistantResponse, onListeni
 
     const query = manualInputText.trim();
     setManualInputText('');
-    await submitManualInput(query, handleProcessVoiceInput);
+    await submitManualInput(query, (text) => handleProcessVoiceInput(text, 'chat'));
   };
 
   const handleQuickPrompt = async (promptText) => {
     if (isProcessing) return;
-    await submitManualInput(promptText, handleProcessVoiceInput);
+    await submitManualInput(promptText, (text) => handleProcessVoiceInput(text, 'chat'));
   };
 
   const toggleSpeechAudio = () => {

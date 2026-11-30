@@ -1,19 +1,27 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { User, Users, Heart, Shield, Mic } from 'lucide-react';
-import { SeniorVoiceAssistant, EmergencyAlertButton, MedicationReminderCard, MemoryPeopleSection } from './components/elderly/index.js';
+import { SeniorVoiceAssistant, EmergencyAlertButton, MedicationReminderCard, MemoryPeopleSection, RoutineNudgeCard } from './components/elderly/index.js';
 import { CaretakerDashboard } from './components/caretaker/index.js';
 import { formatSeniorDate, formatSeniorTime } from './utils/formatters.js';
 import { subscribeToMedications, logMedicationDoseStatus, subscribeToProfile } from './services/caretakerService.js';
+import { subscribeToRoutines, subscribeToRoutineLogs, logRoutineEvent } from './services/routineService.js';
+import { evaluateRoutineNudges, NUDGE_POLL_INTERVAL_MS } from './services/routineNudgeController.js';
+import { speak, isSpeechSynthesisSupported } from './services/speechService.js';
 import { sendEmergencyEmailAlert } from './services/email.js';
 import { checkStartupHealth } from './services/geminiService.js';
+import { logSosTriggered, logActivityEvent, flushPendingLogs } from './services/loggingService.js';
 
 export function App() {
   const [activeTab, setActiveTab] = useState('senior');
   const [currentTime, setCurrentTime] = useState(new Date());
   const [medications, setMedications] = useState([]);
+  const [routines, setRoutines] = useState([]);
+  const [routineLogs, setRoutineLogs] = useState([]);
+  const [activeRoutineCard, setActiveRoutineCard] = useState(null);
   const [profile, setProfile] = useState(null);
   const [emergencyStatus, setEmergencyStatus] = useState(null);
   const [isVoiceListening, setIsVoiceListening] = useState(false);
+  const [isVoiceProcessing, setIsVoiceProcessing] = useState(false);
   const [isInputFocused, setIsInputFocused] = useState(false);
   const voiceAssistantRef = useRef(null);
 
@@ -26,6 +34,11 @@ export function App() {
     checkStartupHealth().catch((err) => {
       console.error('[App] Startup health check failed unexpectedly:', err);
     });
+    flushPendingLogs()
+      .catch((err) => console.error('[App] Pending log flush failed:', err))
+      .finally(() => {
+        logActivityEvent('app_open');
+      });
   }, []);
 
   useEffect(() => {
@@ -35,14 +48,82 @@ export function App() {
     const unsubProfile = subscribeToProfile((data) => {
       setProfile(data);
     });
+    const unsubRoutines = subscribeToRoutines((data) => {
+      setRoutines(data);
+    });
+    const unsubRoutineLogs = subscribeToRoutineLogs((data) => {
+      setRoutineLogs(data);
+    });
     return () => {
       unsubMeds();
       unsubProfile();
+      unsubRoutines();
+      unsubRoutineLogs();
     };
   }, []);
 
+  // Poll routine nudges every 30s while open + on focus.
+  // Note: a web app can only nudge while open; it cannot nudge when closed.
+  useEffect(() => {
+    if (activeTab !== 'senior') return;
+
+    const runNudgeCheck = () => {
+      const hasPendingDueMed = medications.some((m) => m.status === 'due' || m.status === 'pending_now');
+      const isBusy = isVoiceListening || isVoiceProcessing || Boolean(emergencyStatus);
+
+      evaluateRoutineNudges({
+        routines,
+        logs: routineLogs,
+        nowUTC: new Date(),
+        isBusy,
+        isMedReminderActive: hasPendingDueMed,
+        speakFn: (text) => {
+          if (isSpeechSynthesisSupported()) {
+            speak(text, profile?.primaryLanguage || 'en-US', { rate: 0.9, pitch: 1.0 });
+          }
+        },
+        logFn: (payload) => logRoutineEvent(payload),
+      }).then((res) => {
+        setActiveRoutineCard(res.activeCardRoutine);
+      });
+    };
+
+    runNudgeCheck();
+    const intervalId = setInterval(runNudgeCheck, NUDGE_POLL_INTERVAL_MS);
+    const handleFocus = () => runNudgeCheck();
+    window.addEventListener('focus', handleFocus);
+
+    return () => {
+      clearInterval(intervalId);
+      window.removeEventListener('focus', handleFocus);
+    };
+  }, [activeTab, routines, routineLogs, medications, isVoiceListening, isVoiceProcessing, emergencyStatus, profile]);
+
+  const handleRoutineDone = async (routine) => {
+    const target = routine || activeRoutineCard;
+    if (!target) return;
+    await logRoutineEvent({
+      routine_id: target.id,
+      scheduled_at: target.scheduled_at,
+      status: 'done',
+    });
+    setActiveRoutineCard(null);
+  };
+
+  const handleRoutineLater = async (routine) => {
+    const target = routine || activeRoutineCard;
+    if (!target) return;
+    await logRoutineEvent({
+      routine_id: target.id,
+      scheduled_at: target.scheduled_at,
+      status: 'snoozed',
+    });
+    setActiveRoutineCard(null);
+  };
+
   const handleEmergencyAlert = async () => {
     setEmergencyStatus('Alerting Family & Caretaker...');
+    logSosTriggered({ source: 'button' });
     try {
       await sendEmergencyEmailAlert({
         seniorName: 'Eleanor Vance',
@@ -62,7 +143,7 @@ export function App() {
     const targetMed = medications.find((m) => m.id === id);
     const newStatus = takenState ? 'confirmed' : 'pending';
     if (targetMed) {
-      await logMedicationDoseStatus(targetMed, newStatus);
+      await logMedicationDoseStatus(targetMed, newStatus, { source: 'button' });
     }
   };
 
@@ -141,9 +222,19 @@ export function App() {
               <SeniorVoiceAssistant
                 ref={voiceAssistantRef}
                 onListeningChange={setIsVoiceListening}
+                onProcessingChange={setIsVoiceProcessing}
                 onInputFocusChange={setIsInputFocused}
+                onRoutineDone={() => handleRoutineDone(activeRoutineCard)}
               />
             </section>
+
+            {activeRoutineCard && (
+              <RoutineNudgeCard
+                routine={activeRoutineCard}
+                onDone={handleRoutineDone}
+                onLater={handleRoutineLater}
+              />
+            )}
 
             <section aria-labelledby="medications-heading" className="space-y-4">
               <div className="flex flex-wrap items-center justify-between gap-2">

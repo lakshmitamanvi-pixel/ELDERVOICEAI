@@ -1,6 +1,9 @@
 import { GoogleGenAI, Type } from '@google/genai';
 import { SentenceBoundarySplitter } from './speechService.js';
 import { retrieve } from './memory_retriever.js';
+import { processRepeatAsk, cacheRepeatAnswer } from './repeatAskService.js';
+import { prependWarmPhrase, UNKNOWN_INTENT_KEY } from '../utils/repeatAsk.js';
+import { getRemainingRoutinesToday } from '../utils/routineSchedule.js';
 
 /**
  * ----------------------------------------------------------------------------
@@ -415,7 +418,7 @@ export const SYSTEM = SYSTEM_PROMPT; // Backward compatibility alias
 export const EMERGENCY_WORDS =
   /\b(help|emergency|urgent|right now|chest pain|can'?t breathe|cannot breathe|fell|fallen|ambulance|danger|sos)\b|बचाओ|मदद|सहायता|సహాయం|అత్యవసరం/i;
 
-export const checkFastPath = (transcript = '', lang = 'en-US') => {
+export const checkFastPath = (transcript = '', lang = 'en-US', extraContext = {}) => {
   if (!transcript || typeof transcript !== 'string') return null;
   const clean = transcript.trim();
   const lower = clean.toLowerCase();
@@ -491,6 +494,7 @@ export const checkFastPath = (transcript = '', lang = 'en-US') => {
     return {
       handled: true,
       intent: 'medication_factual',
+      entityName: matchedMed.name,
       reply,
       actionTrigger: { type: 'NONE', targetId: matchedMed.id },
     };
@@ -551,6 +555,8 @@ export const checkFastPath = (transcript = '', lang = 'en-US') => {
       return {
         handled: true,
         intent: 'memory_vault',
+        personId: matchedFamily.id,
+        entityName: matchedFamily.name,
         reply: `${matchedFamily.name} is your ${matchedFamily.relationship}. ${matchedFamily.note || ''}`.trim(),
         actionTrigger: { type: 'NONE', targetId: null },
       };
@@ -560,10 +566,60 @@ export const checkFastPath = (transcript = '', lang = 'en-US') => {
       return {
         handled: true,
         intent: 'appointment',
+        entityName: ctx.profile.doctor || 'Doctor',
         reply: `${ctx.profile.doctor} is your primary physician.`,
         actionTrigger: { type: 'NONE', targetId: null },
       };
     }
+  }
+
+  // 5. "what do I have to do today?" rule -> remaining routines + pending meds, <= 4 items, plain words
+  if (
+    /\b(what do i have to do today|what('?s| is) left (to do )?today|what are my (routines|tasks|plans) today|what should i do today)\b/i.test(
+      lower
+    )
+  ) {
+    let routines = Array.isArray(extraContext.routines) ? extraContext.routines : [];
+    let routineLogs = Array.isArray(extraContext.routineLogs) ? extraContext.routineLogs : [];
+    if (routines.length === 0 && typeof localStorage !== 'undefined') {
+      try {
+        const rawR = localStorage.getItem('eldervoice_routines_data');
+        const rawL = localStorage.getItem('eldervoice_routine_logs_data');
+        if (rawR) routines = JSON.parse(rawR) || [];
+        if (rawL) routineLogs = JSON.parse(rawL) || [];
+      } catch (_) {}
+    }
+
+    const nowUTC = extraContext.nowUTC || new Date();
+    const remainingRoutines = getRemainingRoutinesToday(routines, routineLogs, nowUTC).map(
+      (r) => `${r.title} at ${r.scheduled_time}`
+    );
+    const pendingMeds = (ctx.medications || [])
+      .filter((m) => m.status !== 'confirmed')
+      .map((m) => `${m.name}${m.scheduleTime ? ` at ${m.scheduleTime}` : ''}`);
+
+    const combined = [...remainingRoutines, ...pendingMeds].slice(0, 4);
+    const reply =
+      combined.length > 0
+        ? `Today you still have ${combined.join(', ')}.`
+        : 'You have finished everything scheduled for today.';
+
+    return {
+      handled: true,
+      intent: 'routine_today',
+      reply,
+      actionTrigger: { type: 'NONE', targetId: null },
+    };
+  }
+
+  // 6. Voice "done" / "I did it" rule -> confirm active routine
+  if (/^(done|i did it|finished|all done|completed)[!.]?$/i.test(clean)) {
+    return {
+      handled: true,
+      intent: 'routine_done',
+      reply: 'Great job. Marking that as done.',
+      actionTrigger: { type: 'COMPLETE_ROUTINE', targetId: null },
+    };
   }
 
   return null;
@@ -1228,22 +1284,39 @@ export async function handleVoice(transcript, options = {}) {
   const cleanText = transcript.trim();
 
   // 1. FAST-PATH (No LLM): Check rules/keywords
-  const fastPathResult = checkFastPath(cleanText, lang);
+  const fastPathResult = checkFastPath(cleanText, lang, {
+    routines: options.routines,
+    routineLogs: options.routineLogs,
+    nowUTC: options.nowUTC,
+  });
   if (fastPathResult) {
     logger.markFastPath(fastPathResult.intent);
+    const repeatMeta = await processRepeatAsk(
+      {
+        routeResult: fastPathResult,
+        entityName: fastPathResult.entityName || null,
+        nowUTC: options.nowUTC,
+      },
+      options.repeatDeps
+    );
+    const finalReply = prependWarmPhrase(fastPathResult.reply, repeatMeta.repeatCount);
     if (typeof onSentence === 'function') {
-      onSentence(fastPathResult.reply);
+      onSentence(finalReply);
     }
     if (typeof onToken === 'function') {
-      onToken(fastPathResult.reply, fastPathResult.reply);
+      onToken(finalReply, finalReply);
     }
     return {
       intent: fastPathResult.intent,
-      reply: fastPathResult.reply,
+      reply: finalReply,
       actionTrigger: fastPathResult.actionTrigger || { type: 'NONE', targetId: null },
       fastPath: true,
       retrievedFactIds: [],
       retrievalMs: 0,
+      intentKey: repeatMeta.key,
+      repeatCount: repeatMeta.repeatCount,
+      isRepeat: repeatMeta.isRepeat,
+      shouldFlag: repeatMeta.shouldFlag,
       logger,
     };
   }
@@ -1287,8 +1360,53 @@ export async function handleVoice(transcript, options = {}) {
 
   const promptWithContext = `QUESTION:\n${cleanText}\n\n${contextBlock}`;
 
+  const preRouteResult = {
+    intent: options.intentKey || 'assistant_response',
+    retrievedFactIds: factIds,
+  };
+  const repeatMeta = await processRepeatAsk(
+    {
+      routeResult: preRouteResult,
+      nowUTC: options.nowUTC,
+    },
+    options.repeatDeps
+  );
+
+  if (repeatMeta.isRepeat && repeatMeta.cachedAnswer) {
+    const finalReply = prependWarmPhrase(repeatMeta.cachedAnswer, repeatMeta.repeatCount);
+    if (typeof onSentence === 'function') {
+      onSentence(finalReply);
+    }
+    if (typeof onToken === 'function') {
+      onToken(finalReply, finalReply);
+    }
+    return {
+      intent: 'assistant_response',
+      reply: finalReply,
+      model: 'repeat-cache',
+      fallbackTriggered: false,
+      errorType: null,
+      statusCode: 200,
+      failureReason: null,
+      ttftMs: 0,
+      totalLatencyMs: retrievalDurationMs,
+      finishReason: 'STOP',
+      usageMetadata: null,
+      actionTrigger: { type: 'NONE', targetId: null },
+      fastPath: false,
+      retrievedFactIds: factIds,
+      retrievalMs: retrievalDurationMs,
+      intentKey: repeatMeta.key,
+      repeatCount: repeatMeta.repeatCount,
+      isRepeat: repeatMeta.isRepeat,
+      shouldFlag: repeatMeta.shouldFlag,
+      logger,
+    };
+  }
+
   // Guaranteed SOS path: if emergency words detected, still allow SOS alert if call_llm fails or returns canned
-  const result = await call_llm(promptWithContext, {
+  const llmRunner = typeof options.callLlmFn === 'function' ? options.callLlmFn : call_llm;
+  const result = await llmRunner(promptWithContext, {
     systemInstruction: SYSTEM_PROMPT,
     onToken,
     onSentence,
@@ -1311,9 +1429,16 @@ export async function handleVoice(transcript, options = {}) {
     };
   }
 
+  if (result.model !== 'canned' && repeatMeta.key !== UNKNOWN_INTENT_KEY && result.text) {
+    await cacheRepeatAnswer(repeatMeta.key, result.text, options.nowUTC, options.repeatDeps);
+  }
+
+  const finalLlmReply =
+    result.model !== 'canned' ? prependWarmPhrase(result.text, repeatMeta.repeatCount) : result.text;
+
   return {
     intent: result.model === 'canned' ? 'unknown' : 'assistant_response',
-    reply: result.text,
+    reply: finalLlmReply,
     model: result.model,
     fallbackTriggered: Boolean(result.fallbackTriggered),
     errorType: result.errorType || null,
@@ -1327,6 +1452,10 @@ export async function handleVoice(transcript, options = {}) {
     fastPath: false,
     retrievedFactIds: factIds,
     retrievalMs: retrievalDurationMs,
+    intentKey: repeatMeta.key,
+    repeatCount: repeatMeta.repeatCount,
+    isRepeat: repeatMeta.isRepeat,
+    shouldFlag: repeatMeta.shouldFlag,
     logger,
   };
 }

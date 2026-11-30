@@ -16,6 +16,9 @@ import AdherenceTracker from './AdherenceTracker.jsx';
 import MedicationScheduleManager from './MedicationScheduleManager.jsx';
 import AppointmentManager from './AppointmentManager.jsx';
 import MemoryVaultManager from './MemoryVaultManager.jsx';
+import DailyDigestCard from './DailyDigestCard.jsx';
+import TodaysPatternsCard from './TodaysPatternsCard.jsx';
+import DailyRoutinesManager from './DailyRoutinesManager.jsx';
 import {
   subscribeToProfile,
   saveProfileData,
@@ -31,12 +34,28 @@ import {
   deleteAppointment,
 } from '../../services/caretakerService.js';
 import { buildRestockAlerts } from '../../utils/medicinePrediction.js';
+import { subscribeToDigests, previewYesterdayDigest } from '../../services/digestService.js';
+import {
+  subscribeToCaregiverFlags,
+  acknowledgeCaregiverFlag,
+} from '../../services/repeatAskService.js';
+import {
+  subscribeToRoutines,
+  subscribeToRoutineLogs,
+  saveRoutine,
+  deleteRoutine,
+} from '../../services/routineService.js';
+import { getTodaysMissedRoutines } from '../../utils/routineSchedule.js';
 
 export const CaretakerDashboard = ({ onProfileUpdated }) => {
   const [activeTab, setActiveTab] = useState('adherence');
   const [profile, setProfile] = useState(null);
   const [medications, setMedications] = useState([]);
   const [appointments, setAppointments] = useState([]);
+  const [digests, setDigests] = useState([]);
+  const [caregiverFlags, setCaregiverFlags] = useState([]);
+  const [routines, setRoutines] = useState([]);
+  const [routineLogs, setRoutineLogs] = useState([]);
 
   const [isLoading, setIsLoading] = useState(true);
   const [isLiveFirestore, setIsLiveFirestore] = useState(false);
@@ -66,10 +85,30 @@ export const CaretakerDashboard = ({ onProfileUpdated }) => {
       if (isLive) setIsLiveFirestore(true);
     });
 
+    const unsubDigests = subscribeToDigests((data) => {
+      setDigests(data);
+    });
+
+    const unsubFlags = subscribeToCaregiverFlags((data) => {
+      setCaregiverFlags(data);
+    });
+
+    const unsubRoutines = subscribeToRoutines((data) => {
+      setRoutines(data);
+    });
+
+    const unsubRoutineLogs = subscribeToRoutineLogs((data) => {
+      setRoutineLogs(data);
+    });
+
     return () => {
       unsubProfile();
       unsubMeds();
       unsubApts();
+      unsubDigests();
+      unsubFlags();
+      unsubRoutines();
+      unsubRoutineLogs();
     };
   }, []);
 
@@ -77,7 +116,7 @@ export const CaretakerDashboard = ({ onProfileUpdated }) => {
     try {
       const targetMed = medications.find((m) => m.id === id);
       if (targetMed) {
-        await logMedicationDoseStatus(targetMed, status);
+        await logMedicationDoseStatus(targetMed, status, { source: 'caregiver' });
       } else {
         await updateMedication(id, { status, updatedAt: new Date().toISOString() });
       }
@@ -248,6 +287,11 @@ export const CaretakerDashboard = ({ onProfileUpdated }) => {
             </div>
           )}
 
+          <DailyDigestCard
+            digests={digests}
+            onPreviewYesterday={() => previewYesterdayDigest({ profile, medications })}
+          />
+
           {(() => {
             const restockAlerts = buildRestockAlerts(medications);
             if (restockAlerts.length === 0) return null;
@@ -330,6 +374,25 @@ export const CaretakerDashboard = ({ onProfileUpdated }) => {
               ))}
             </div>
           </section>
+
+          <TodaysPatternsCard
+            flags={caregiverFlags}
+            missedRoutines={getTodaysMissedRoutines(routines, routineLogs)}
+            onAcknowledge={acknowledgeCaregiverFlag}
+          />
+
+          <DailyRoutinesManager
+            routines={routines}
+            routineLogs={routineLogs}
+            onSaveRoutine={async (payload) => {
+              const saved = await saveRoutine(payload);
+              showNotification(`Saved routine "${saved.title}".`);
+            }}
+            onDeleteRoutine={async (id) => {
+              await deleteRoutine(id);
+              showNotification('Routine removed (past logs kept).');
+            }}
+          />
 
           <nav
             aria-label="Caretaker Sections"
