@@ -49,8 +49,8 @@ export const SeniorFamilyScreen = ({ profile = {} }) => {
 
   if (familyMembers.length === 0) {
     return (
-      <div className="bg-white border-3 border-elderBlue-200 rounded-3xl p-6 text-center">
-        <p className="text-xl font-bold text-elderBlue-950">No family members added yet.</p>
+      <div className="bg-[var(--card)] rounded-[var(--radius)] p-[var(--space-4)] shadow-[var(--shadow)] text-center">
+        <p className="text-[20px] font-bold text-[var(--text)]">No family members added yet.</p>
       </div>
     );
   }
@@ -60,45 +60,45 @@ export const SeniorFamilyScreen = ({ profile = {} }) => {
     const voiceScript = `${selectedPerson.name}, your ${selectedPerson.relationship}. ${selectedPerson.note || ''}`.trim();
 
     return (
-      <div className="space-y-4 min-w-0">
+      <div className="space-y-[var(--space-3)] min-w-0">
         <button
           type="button"
           onClick={handleBack}
-          className="min-h-[56px] px-5 py-3 rounded-2xl bg-elderBlue-100 hover:bg-elderBlue-200 border-2 border-elderBlue-300 text-elderBlue-950 font-bold text-lg flex items-center gap-2.5 transition-colors focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-elderBlue-400"
+          className="min-h-[56px] px-5 py-3 rounded-full bg-[var(--family-bg)] border-2 border-[var(--family-strong)] text-[var(--family-text)] font-bold text-[18px] flex items-center gap-2.5 transition-transform duration-100 active:scale-[0.97]"
         >
           <ArrowLeft className="w-6 h-6 stroke-[2.5] flex-shrink-0" aria-hidden="true" />
           <span>Back to Family</span>
         </button>
 
-        <article className="bg-white border-3 border-elderBlue-200 rounded-3xl p-5 sm:p-6 shadow-sm space-y-5 min-w-0">
-          <div className="flex items-center gap-4 min-w-0">
+        <article className="bg-[var(--card)] rounded-[var(--radius)] p-[var(--space-3)] sm:p-[var(--space-4)] shadow-[var(--shadow)] space-y-[var(--space-3)] min-w-0">
+          <div className="flex items-center gap-[var(--space-3)] min-w-0">
             {selectedPerson.photoUrl ? (
               <img
                 src={selectedPerson.photoUrl}
                 alt={selectedPerson.name}
-                className="w-24 h-24 rounded-2xl object-cover border-3 border-elderBlue-200 flex-shrink-0"
+                className="w-24 h-24 rounded-2xl object-cover border-2 border-[var(--family-bg)] flex-shrink-0"
               />
             ) : (
               <div
                 aria-hidden="true"
-                className="w-24 h-24 rounded-2xl bg-elderBlue-800 text-warmWhite flex items-center justify-center text-3xl font-extrabold border-3 border-elderBlue-900 flex-shrink-0"
+                className="w-24 h-24 rounded-2xl bg-[var(--family-strong)] text-white flex items-center justify-center text-3xl font-extrabold flex-shrink-0"
               >
                 {getInitials(selectedPerson.name)}
               </div>
             )}
 
             <div className="min-w-0 flex-1">
-              <h2 className="text-2xl font-extrabold text-elderBlue-950 break-words">
+              <h2 className="text-[24px] font-extrabold text-[var(--text)] break-words">
                 {selectedPerson.name}
               </h2>
-              <span className="inline-block mt-1.5 px-3 py-1 rounded-full bg-elderBlue-100 text-elderBlue-900 text-lg font-bold">
+              <span className="inline-block mt-1.5 px-3 py-1 rounded-full bg-[var(--family-bg)] text-[var(--family-text)] text-[18px] font-bold">
                 {selectedPerson.relationship}
               </span>
             </div>
           </div>
 
           {selectedPerson.note && (
-            <p className="text-lg sm:text-xl text-elderBlue-900 font-medium leading-relaxed break-words">
+            <p className="text-[18px] sm:text-[20px] text-[var(--text)] font-medium leading-relaxed break-words">
               {selectedPerson.note}
             </p>
           )}
@@ -106,10 +106,10 @@ export const SeniorFamilyScreen = ({ profile = {} }) => {
           <button
             type="button"
             onClick={() => handlePlayVoiceNote(selectedPerson.id, voiceScript)}
-            className={`w-full min-h-[56px] px-5 py-3 rounded-2xl font-bold text-xl flex items-center justify-center gap-2.5 transition-colors focus-visible:outline-none focus-visible:ring-4 ${
+            className={`w-full min-h-[56px] px-5 py-3 rounded-2xl font-bold text-[20px] flex items-center justify-center gap-2.5 transition-transform duration-100 active:scale-[0.97] ${
               isPlaying
-                ? 'bg-crimsonAlert-700 hover:bg-crimsonAlert-800 text-white focus-visible:ring-crimsonAlert-300'
-                : 'bg-elderBlue-800 hover:bg-elderBlue-900 text-warmWhite focus-visible:ring-elderBlue-300'
+                ? 'bg-[var(--text)] text-white'
+                : 'bg-[var(--family-strong)] text-white shadow-[var(--shadow)]'
             }`}
           >
             {isPlaying ? (
@@ -130,41 +130,41 @@ export const SeniorFamilyScreen = ({ profile = {} }) => {
   }
 
   return (
-    <div className="flex flex-col gap-3 min-w-0">
+    <div className="flex flex-col gap-[var(--space-2)] min-w-0">
       {familyMembers.map((person) => (
         <button
           key={person.id}
           type="button"
           onClick={() => setSelectedId(person.id)}
-          className="w-full min-h-[84px] text-left bg-white hover:bg-elderBlue-50 active:scale-[0.99] border-3 border-elderBlue-200 rounded-3xl p-4 shadow-sm flex items-center justify-between gap-3 transition-all focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-elderBlue-400 min-w-0"
+          className="w-full min-h-[84px] text-left bg-[var(--card)] active:scale-[0.98] rounded-[var(--radius)] p-[var(--space-3)] sm:p-[var(--space-4)] shadow-[var(--shadow)] flex items-center justify-between gap-[var(--space-2)] transition-transform duration-100 min-w-0"
         >
-          <div className="flex items-center gap-4 min-w-0 flex-1">
+          <div className="flex items-center gap-[var(--space-3)] min-w-0 flex-1">
             {person.photoUrl ? (
               <img
                 src={person.photoUrl}
                 alt={person.name}
-                className="w-16 h-16 rounded-2xl object-cover border-2 border-elderBlue-200 flex-shrink-0"
+                className="w-16 h-16 rounded-2xl object-cover border-2 border-[var(--family-bg)] flex-shrink-0"
               />
             ) : (
               <div
                 aria-hidden="true"
-                className="w-16 h-16 rounded-2xl bg-elderBlue-800 text-warmWhite flex items-center justify-center text-2xl font-extrabold flex-shrink-0"
+                className="w-16 h-16 rounded-2xl bg-[var(--family-strong)] text-white flex items-center justify-center text-2xl font-extrabold flex-shrink-0"
               >
                 {getInitials(person.name)}
               </div>
             )}
 
             <div className="min-w-0 flex-1">
-              <p className="text-xl font-extrabold text-elderBlue-950 break-words">
+              <p className="text-[20px] font-extrabold text-[var(--text)] break-words">
                 {person.name}
               </p>
-              <p className="text-lg font-semibold text-elderBlue-700 break-words">
+              <p className="text-[18px] font-semibold text-[var(--family-text)] break-words">
                 {person.relationship}
               </p>
             </div>
           </div>
 
-          <ChevronRight className="w-7 h-7 text-elderBlue-700 stroke-[2.5] flex-shrink-0" aria-hidden="true" />
+          <ChevronRight className="w-7 h-7 text-[var(--family-text)] stroke-[2.5] flex-shrink-0" aria-hidden="true" />
         </button>
       ))}
     </div>
