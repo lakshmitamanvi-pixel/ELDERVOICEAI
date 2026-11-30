@@ -277,6 +277,7 @@ export function App() {
               onProcessingChange={setIsVoiceProcessing}
               onInputFocusChange={setIsInputFocused}
               onRoutineDone={() => handleRoutineDone(activeRoutineCard)}
+              onNavigate={navigateSeniorScreen}
             />
           )}
         </SeniorScreenLayout>
