@@ -43,3 +43,31 @@ export const formatEmergencyPhone = (phoneNumber) => {
   return phoneNumber;
 };
 
+/**
+ * Return a 1-line time-of-day greeting in IST (Asia/Kolkata),
+ * optionally suffixed with the senior's name.
+ */
+export const getIstGreeting = (date = new Date(), seniorName = '') => {
+  const d = date instanceof Date ? date : new Date(date);
+  const hourStr = new Intl.DateTimeFormat('en-US', {
+    timeZone: 'Asia/Kolkata',
+    hour: 'numeric',
+    hour12: false,
+  }).format(d);
+  const hour = Number.parseInt(hourStr, 10) % 24;
+
+  let salutation = 'Good evening';
+  if (hour >= 5 && hour < 12) {
+    salutation = 'Good morning';
+  } else if (hour >= 12 && hour < 17) {
+    salutation = 'Good afternoon';
+  } else if (hour >= 17 && hour < 21) {
+    salutation = 'Good evening';
+  } else {
+    salutation = 'Good night';
+  }
+
+  const trimmedName = typeof seniorName === 'string' ? seniorName.trim() : '';
+  return trimmedName ? `${salutation}, ${trimmedName}` : salutation;
+};
+

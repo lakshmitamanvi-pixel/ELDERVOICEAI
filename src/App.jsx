@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useRef } from 'react';
-import { User, Users, Heart, Shield, Mic, Home, Pill, Bookmark, MessageCircle } from 'lucide-react';
-import { SeniorVoiceAssistant, EmergencyAlertButton, MedicationReminderCard, MemoryPeopleSection, RoutineNudgeCard } from './components/elderly/index.js';
+import { User, Users, Heart, Shield, Home } from 'lucide-react';
+import { SeniorVoiceAssistant, EmergencyAlertButton, MedicationReminderCard, MemoryPeopleSection, RoutineNudgeCard, SeniorHomeScreen } from './components/elderly/index.js';
 import { CaretakerDashboard } from './components/caretaker/index.js';
 import { formatSeniorDate, formatSeniorTime } from './utils/formatters.js';
 import { SENIOR_ROUTES, getSeniorScreenFromPath, isKnownSeniorPath } from './utils/seniorNavigation.js';
@@ -232,87 +232,59 @@ export function App() {
   );
 
   const renderSeniorScreen = () => {
-    if (seniorScreen !== 'home') {
-      return (
-        <div className="space-y-6 sm:space-y-8">
-          <div className="flex items-center justify-start">
-            <button
-              type="button"
-              onClick={() => navigateSeniorScreen('home')}
-              className="min-h-[56px] px-5 py-3 rounded-2xl bg-elderBlue-800 hover:bg-elderBlue-900 text-warmWhite font-bold text-xl flex items-center gap-3 shadow-md transition-all focus:outline-none focus:ring-4 focus:ring-elderBlue-400"
-            >
-              <Home className="w-6 h-6 stroke-[2.5] flex-shrink-0" aria-hidden="true" />
-              <span>Home</span>
-            </button>
-          </div>
-
-          {seniorScreen === 'medicines' && (
-            <div data-testid="senior-screen-medicines">{renderMedicationsSection()}</div>
-          )}
-
-          {seniorScreen === 'family' && (
-            <div data-testid="senior-screen-family">{renderMemoriesSection()}</div>
-          )}
-
-          {seniorScreen === 'memories' && (
-            <div data-testid="senior-screen-memories">{renderMemoriesSection()}</div>
-          )}
-
-          {seniorScreen === 'talk' && (
-            <div data-testid="senior-screen-talk" className="space-y-6 sm:space-y-8">
-              {renderVoiceSection()}
-              {activeRoutineCard && (
-                <RoutineNudgeCard
-                  routine={activeRoutineCard}
-                  onDone={handleRoutineDone}
-                  onLater={handleRoutineLater}
-                />
-              )}
-            </div>
-          )}
-        </div>
-      );
-    }
-
-    const navItems = [
-      { screen: 'medicines', label: 'Medicines', Icon: Pill },
-      { screen: 'family', label: 'Family', Icon: Users },
-      { screen: 'memories', label: 'Memories', Icon: Bookmark },
-      { screen: 'talk', label: 'Talk', Icon: MessageCircle },
-    ];
-
     return (
-      <div className="space-y-6 sm:space-y-8" data-testid="senior-screen-home">
-        <nav aria-label="Senior Screens" className="grid grid-cols-2 sm:grid-cols-4 gap-3">
-          {navItems.map(({ screen, label, Icon }) => (
-            <button
-              key={screen}
-              type="button"
-              onClick={() => navigateSeniorScreen(screen)}
-              className="min-h-[56px] px-4 py-3 rounded-2xl bg-white hover:bg-elderBlue-50 border-3 border-elderBlue-200 text-elderBlue-950 font-bold text-lg flex items-center justify-center gap-2.5 shadow-sm transition-all focus:outline-none focus:ring-4 focus:ring-elderBlue-300"
-            >
-              <Icon className="w-6 h-6 text-elderBlue-800 stroke-[2.5] flex-shrink-0" aria-hidden="true" />
-              <span>{label}</span>
-            </button>
-          ))}
-        </nav>
+      <div className="space-y-6 sm:space-y-8">
+        <div className="flex items-center justify-start">
+          <button
+            type="button"
+            onClick={() => navigateSeniorScreen('home')}
+            className="min-h-[56px] px-5 py-3 rounded-2xl bg-elderBlue-800 hover:bg-elderBlue-900 text-warmWhite font-bold text-xl flex items-center gap-3 shadow-md transition-all focus:outline-none focus:ring-4 focus:ring-elderBlue-400"
+          >
+            <Home className="w-6 h-6 stroke-[2.5] flex-shrink-0" aria-hidden="true" />
+            <span>Home</span>
+          </button>
+        </div>
 
-        {renderVoiceSection()}
-
-        {activeRoutineCard && (
-          <RoutineNudgeCard
-            routine={activeRoutineCard}
-            onDone={handleRoutineDone}
-            onLater={handleRoutineLater}
-          />
+        {seniorScreen === 'medicines' && (
+          <div data-testid="senior-screen-medicines">{renderMedicationsSection()}</div>
         )}
 
-        {renderMedicationsSection()}
+        {seniorScreen === 'family' && (
+          <div data-testid="senior-screen-family">{renderMemoriesSection()}</div>
+        )}
 
-        {renderMemoriesSection()}
+        {seniorScreen === 'memories' && (
+          <div data-testid="senior-screen-memories">{renderMemoriesSection()}</div>
+        )}
+
+        {seniorScreen === 'talk' && (
+          <div data-testid="senior-screen-talk" className="space-y-6 sm:space-y-8">
+            {renderVoiceSection()}
+            {activeRoutineCard && (
+              <RoutineNudgeCard
+                routine={activeRoutineCard}
+                onDone={handleRoutineDone}
+                onLater={handleRoutineLater}
+              />
+            )}
+          </div>
+        )}
       </div>
     );
   };
+
+  if (activeTab === 'senior' && seniorScreen === 'home') {
+    return (
+      <SeniorHomeScreen
+        profile={profile}
+        currentTime={currentTime}
+        onNavigate={navigateSeniorScreen}
+        onSwitchToCaregiver={() => setActiveTab('caretaker')}
+        onTriggerAlert={handleEmergencyAlert}
+        emergencyStatus={emergencyStatus}
+      />
+    );
+  }
 
   return (
     <div className="min-h-dvh-screen bg-warmWhite flex flex-col w-full max-w-full">
@@ -379,7 +351,7 @@ export function App() {
         </div>
       </nav>
 
-      <main className="max-w-6xl w-full mx-auto px-3 sm:px-8 py-5 sm:py-6 flex-1 min-w-0">
+      <main className={`max-w-6xl w-full mx-auto px-3 sm:px-8 py-5 sm:py-6 flex-1 min-w-0 ${activeTab === 'senior' ? 'pb-24' : ''}`}>
         {activeTab === 'senior' ? (
           renderSeniorScreen()
         ) : (
@@ -402,39 +374,13 @@ export function App() {
         </div>
       </footer>
 
-      {activeTab === 'senior' && !isInputFocused && (
+      {activeTab === 'senior' && (
         <div
           role="region"
-          aria-label="Quick Thumb Actions"
-          className="sticky bottom-0 z-30 w-full bg-warmWhite/95 backdrop-blur-md border-t-3 border-elderBlue-200 safe-area-bottom pt-2.5 shadow-[0_-6px_20px_rgba(11,42,74,0.12)]"
+          aria-label="Emergency SOS"
+          className="fixed z-40 right-3 sm:right-6 bottom-[max(0.75rem,env(safe-area-inset-bottom))]"
         >
-          <div className="max-w-6xl mx-auto grid grid-cols-2 gap-2.5 sm:gap-4">
-            <button
-              type="button"
-              onClick={() => {
-                if (voiceAssistantRef.current) {
-                  voiceAssistantRef.current.toggleListening();
-                } else {
-                  navigateSeniorScreen('talk');
-                }
-              }}
-              aria-label={isVoiceListening ? 'Stop listening' : 'Tap to speak with assistant'}
-              className={`min-h-[60px] w-full min-w-0 px-3 sm:px-5 py-3 rounded-2xl font-bold text-lg sm:text-xl flex items-center justify-center gap-2 shadow-lg transition-all focus:outline-none focus:ring-4 ${
-                isVoiceListening
-                  ? 'bg-emeraldSuccess-700 text-white animate-pulse focus:ring-emeraldSuccess-300 ring-4 ring-emeraldSuccess-400'
-                  : 'bg-elderBlue-900 hover:bg-elderBlue-950 text-warmWhite focus:ring-elderBlue-400'
-              }`}
-            >
-              <Mic className="w-6 h-6 sm:w-7 sm:h-7 stroke-[2.5] flex-shrink-0" aria-hidden="true" />
-              <span className="leading-tight text-center">
-                {isVoiceListening ? 'Listening...' : 'Tap to Speak'}
-              </span>
-            </button>
-
-            <div id="emergency-heading" className="min-w-0">
-              <EmergencyAlertButton compact onTriggerAlert={handleEmergencyAlert} />
-            </div>
-          </div>
+          <EmergencyAlertButton variant="floating" onTriggerAlert={handleEmergencyAlert} />
         </div>
       )}
     </div>
