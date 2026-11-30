@@ -1,6 +1,15 @@
 import React, { useState, useEffect, useRef } from 'react';
-import { User, Users, Heart, Shield, Home } from 'lucide-react';
-import { SeniorVoiceAssistant, EmergencyAlertButton, MedicationReminderCard, MemoryPeopleSection, RoutineNudgeCard, SeniorHomeScreen } from './components/elderly/index.js';
+import { User, Users, Heart, Shield } from 'lucide-react';
+import {
+  SeniorVoiceAssistant,
+  EmergencyAlertButton,
+  MedicationReminderCard,
+  RoutineNudgeCard,
+  SeniorHomeScreen,
+  SeniorScreenLayout,
+  SeniorFamilyScreen,
+  SeniorMemoriesScreen,
+} from './components/elderly/index.js';
 import { CaretakerDashboard } from './components/caretaker/index.js';
 import { formatSeniorDate, formatSeniorTime } from './utils/formatters.js';
 import { SENIOR_ROUTES, getSeniorScreenFromPath, isKnownSeniorPath } from './utils/seniorNavigation.js';
@@ -176,33 +185,14 @@ export function App() {
     }
   };
 
-  const renderVoiceSection = () => (
-    <section aria-labelledby="assistant-heading">
-      <h2 id="assistant-heading" className="text-2xl font-bold text-elderBlue-950 mb-3">
-        Voice Assistant & Companion
-      </h2>
-      <SeniorVoiceAssistant
-        ref={voiceAssistantRef}
-        onListeningChange={setIsVoiceListening}
-        onProcessingChange={setIsVoiceProcessing}
-        onInputFocusChange={setIsInputFocused}
-        onRoutineDone={() => handleRoutineDone(activeRoutineCard)}
-      />
-    </section>
-  );
-
   const renderMedicationsSection = () => (
-    <section aria-labelledby="medications-heading" className="space-y-4">
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <h2 id="medications-heading" className="text-2xl font-bold text-elderBlue-950">
-          Daily Medication Schedule
-        </h2>
-        <span className="text-base sm:text-lg font-bold text-elderBlue-700 bg-elderBlue-100 px-4 py-1.5 rounded-full">
-          Real-time Schedule
-        </span>
-      </div>
-      <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-        {medications.map((med) => (
+    <div className="flex flex-col gap-4 min-w-0">
+      {medications.length === 0 ? (
+        <div className="bg-white border-3 border-elderBlue-200 rounded-3xl p-6 text-center">
+          <p className="text-xl font-bold text-elderBlue-950">No medications scheduled.</p>
+        </div>
+      ) : (
+        medications.map((med) => (
           <MedicationReminderCard
             key={med.id}
             medication={{
@@ -220,69 +210,87 @@ export function App() {
             }}
             onToggleTaken={handleToggleMedication}
           />
-        ))}
-      </div>
-    </section>
+        ))
+      )}
+    </div>
   );
 
-  const renderMemoriesSection = () => (
-    <section aria-labelledby="memories-heading">
-      <MemoryPeopleSection profile={profile || {}} />
-    </section>
-  );
-
-  const renderSeniorScreen = () => {
+  const renderSeniorRoutineOverlay = () => {
+    if (activeTab !== 'senior' || !activeRoutineCard) return null;
     return (
-      <div className="space-y-6 sm:space-y-8">
-        <div className="flex items-center justify-start">
-          <button
-            type="button"
-            onClick={() => navigateSeniorScreen('home')}
-            className="min-h-[56px] px-5 py-3 rounded-2xl bg-elderBlue-800 hover:bg-elderBlue-900 text-warmWhite font-bold text-xl flex items-center gap-3 shadow-md transition-all focus:outline-none focus:ring-4 focus:ring-elderBlue-400"
-          >
-            <Home className="w-6 h-6 stroke-[2.5] flex-shrink-0" aria-hidden="true" />
-            <span>Home</span>
-          </button>
+      <div
+        role="dialog"
+        aria-modal="true"
+        aria-label="Daily Routine Reminder"
+        className="fixed inset-0 z-50 bg-elderBlue-950/60 backdrop-blur-sm flex items-center justify-center p-4"
+      >
+        <div className="w-full max-w-xl min-w-0">
+          <RoutineNudgeCard
+            routine={activeRoutineCard}
+            onDone={handleRoutineDone}
+            onLater={handleRoutineLater}
+          />
         </div>
-
-        {seniorScreen === 'medicines' && (
-          <div data-testid="senior-screen-medicines">{renderMedicationsSection()}</div>
-        )}
-
-        {seniorScreen === 'family' && (
-          <div data-testid="senior-screen-family">{renderMemoriesSection()}</div>
-        )}
-
-        {seniorScreen === 'memories' && (
-          <div data-testid="senior-screen-memories">{renderMemoriesSection()}</div>
-        )}
-
-        {seniorScreen === 'talk' && (
-          <div data-testid="senior-screen-talk" className="space-y-6 sm:space-y-8">
-            {renderVoiceSection()}
-            {activeRoutineCard && (
-              <RoutineNudgeCard
-                routine={activeRoutineCard}
-                onDone={handleRoutineDone}
-                onLater={handleRoutineLater}
-              />
-            )}
-          </div>
-        )}
       </div>
     );
   };
 
+  const SENIOR_SCREEN_TITLES = {
+    medicines: 'Medicines',
+    family: 'Family',
+    memories: 'Memories',
+    talk: 'Talk',
+  };
+
   if (activeTab === 'senior' && seniorScreen === 'home') {
     return (
-      <SeniorHomeScreen
-        profile={profile}
-        currentTime={currentTime}
-        onNavigate={navigateSeniorScreen}
-        onSwitchToCaregiver={() => setActiveTab('caretaker')}
-        onTriggerAlert={handleEmergencyAlert}
-        emergencyStatus={emergencyStatus}
-      />
+      <>
+        <SeniorHomeScreen
+          profile={profile}
+          currentTime={currentTime}
+          onNavigate={navigateSeniorScreen}
+          onSwitchToCaregiver={() => setActiveTab('caretaker')}
+          onTriggerAlert={handleEmergencyAlert}
+          emergencyStatus={emergencyStatus}
+        />
+        {renderSeniorRoutineOverlay()}
+      </>
+    );
+  }
+
+  if (activeTab === 'senior') {
+    return (
+      <>
+        <SeniorScreenLayout
+          title={SENIOR_SCREEN_TITLES[seniorScreen] || 'Home'}
+          onHome={() => navigateSeniorScreen('home')}
+          emergencyStatus={emergencyStatus}
+          testId={`senior-screen-${seniorScreen}`}
+        >
+          {seniorScreen === 'medicines' && renderMedicationsSection()}
+          {seniorScreen === 'family' && <SeniorFamilyScreen profile={profile || {}} />}
+          {seniorScreen === 'memories' && <SeniorMemoriesScreen profile={profile || {}} />}
+          {seniorScreen === 'talk' && (
+            <SeniorVoiceAssistant
+              ref={voiceAssistantRef}
+              onListeningChange={setIsVoiceListening}
+              onProcessingChange={setIsVoiceProcessing}
+              onInputFocusChange={setIsInputFocused}
+              onRoutineDone={() => handleRoutineDone(activeRoutineCard)}
+            />
+          )}
+        </SeniorScreenLayout>
+
+        <div
+          role="region"
+          aria-label="Emergency SOS"
+          className="fixed z-40 right-3 sm:right-6 bottom-[max(0.75rem,env(safe-area-inset-bottom))]"
+        >
+          <EmergencyAlertButton variant="floating" onTriggerAlert={handleEmergencyAlert} />
+        </div>
+
+        {renderSeniorRoutineOverlay()}
+      </>
     );
   }
 
@@ -351,15 +359,11 @@ export function App() {
         </div>
       </nav>
 
-      <main className={`max-w-6xl w-full mx-auto px-3 sm:px-8 py-5 sm:py-6 flex-1 min-w-0 ${activeTab === 'senior' ? 'pb-24' : ''}`}>
-        {activeTab === 'senior' ? (
-          renderSeniorScreen()
-        ) : (
-          <section aria-labelledby="caretaker-heading">
-            <h2 id="caretaker-heading" className="sr-only">Caretaker Dashboard</h2>
-            <CaretakerDashboard onProfileUpdated={setProfile} />
-          </section>
-        )}
+      <main className="max-w-6xl w-full mx-auto px-3 sm:px-8 py-5 sm:py-6 flex-1 min-w-0">
+        <section aria-labelledby="caretaker-heading">
+          <h2 id="caretaker-heading" className="sr-only">Caretaker Dashboard</h2>
+          <CaretakerDashboard onProfileUpdated={setProfile} />
+        </section>
       </main>
 
       <footer className="bg-elderBlue-950 text-warmWhite py-5 px-4 border-t-4 border-elderBlue-900 mt-8 safe-area-bottom">
@@ -373,16 +377,6 @@ export function App() {
           </p>
         </div>
       </footer>
-
-      {activeTab === 'senior' && (
-        <div
-          role="region"
-          aria-label="Emergency SOS"
-          className="fixed z-40 right-3 sm:right-6 bottom-[max(0.75rem,env(safe-area-inset-bottom))]"
-        >
-          <EmergencyAlertButton variant="floating" onTriggerAlert={handleEmergencyAlert} />
-        </div>
-      )}
     </div>
   );
 }
