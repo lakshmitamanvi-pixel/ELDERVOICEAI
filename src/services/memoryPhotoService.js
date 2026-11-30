@@ -18,6 +18,13 @@ import {
 export const MEMORY_PHOTOS_COLLECTION = 'memory_photos';
 const LOCAL_MEMORY_PHOTOS_KEY = 'eldervoice_memory_photos_data';
 
+// Per-session cache keyed by `person:<id>` or `memory:<id>` to avoid repeat Firestore reads.
+const sessionPhotoCache = new Map();
+
+export function clearMemoryPhotoCache() {
+  sessionPhotoCache.clear();
+}
+
 function getStorage(storageOverride) {
   if (storageOverride) return storageOverride;
   if (typeof localStorage !== 'undefined') return localStorage;
@@ -61,6 +68,24 @@ function defaultFirestoreAdapter() {
       const snap = await getDocs(q);
       return sortPhotosDesc(snap.docs.map((d) => ({ id: d.id, ...d.data() })));
     },
+    async listPhotosByPerson(personId) {
+      const q = query(
+        collection(db, MEMORY_PHOTOS_COLLECTION),
+        where('owner', '==', 'primary'),
+        where('person_id', '==', personId)
+      );
+      const snap = await getDocs(q);
+      return sortPhotosDesc(snap.docs.map((d) => ({ id: d.id, ...d.data() })));
+    },
+    async listPhotosByMemory(memoryId) {
+      const q = query(
+        collection(db, MEMORY_PHOTOS_COLLECTION),
+        where('owner', '==', 'primary'),
+        where('memory_id', '==', memoryId)
+      );
+      const snap = await getDocs(q);
+      return sortPhotosDesc(snap.docs.map((d) => ({ id: d.id, ...d.data() })));
+    },
     async addPhoto(id, data) {
       await setDoc(doc(db, MEMORY_PHOTOS_COLLECTION, id), data);
       return { id, ...data };
@@ -69,6 +94,70 @@ function defaultFirestoreAdapter() {
       await deleteDoc(doc(db, MEMORY_PHOTOS_COLLECTION, id));
     },
   };
+}
+
+/**
+ * Senior-safe scoped query by person_id (no full-collection read), cached per session.
+ */
+export async function listPhotosByPerson(personId, deps = {}) {
+  if (!personId) return [];
+  const cacheKey = `person:${personId}`;
+  if (!deps.bypassCache && sessionPhotoCache.has(cacheKey)) {
+    return sessionPhotoCache.get(cacheKey);
+  }
+
+  const adapter = deps.adapter !== undefined ? deps.adapter : defaultFirestoreAdapter();
+  const storage = getStorage(deps.storage);
+
+  let photos = null;
+  if (adapter?.listPhotosByPerson) {
+    try {
+      photos = sortPhotosDesc(await adapter.listPhotosByPerson(personId));
+    } catch (err) {
+      console.warn('[memoryPhotoService] Scoped person query fallback:', err?.message || err);
+    }
+  }
+
+  if (!photos) {
+    photos = sortPhotosDesc(
+      readLocalPhotos(storage).filter((p) => p && p.person_id === personId)
+    );
+  }
+
+  sessionPhotoCache.set(cacheKey, photos);
+  return photos;
+}
+
+/**
+ * Senior-safe scoped query by memory_id (no full-collection read), cached per session.
+ */
+export async function listPhotosByMemory(memoryId, deps = {}) {
+  if (!memoryId) return [];
+  const cacheKey = `memory:${memoryId}`;
+  if (!deps.bypassCache && sessionPhotoCache.has(cacheKey)) {
+    return sessionPhotoCache.get(cacheKey);
+  }
+
+  const adapter = deps.adapter !== undefined ? deps.adapter : defaultFirestoreAdapter();
+  const storage = getStorage(deps.storage);
+
+  let photos = null;
+  if (adapter?.listPhotosByMemory) {
+    try {
+      photos = sortPhotosDesc(await adapter.listPhotosByMemory(memoryId));
+    } catch (err) {
+      console.warn('[memoryPhotoService] Scoped memory query fallback:', err?.message || err);
+    }
+  }
+
+  if (!photos) {
+    photos = sortPhotosDesc(
+      readLocalPhotos(storage).filter((p) => p && p.memory_id === memoryId)
+    );
+  }
+
+  sessionPhotoCache.set(cacheKey, photos);
+  return photos;
 }
 
 export async function listMemoryPhotos(deps = {}) {
@@ -178,6 +267,7 @@ export async function uploadMemoryPhoto(
   const saved = { id, ...payload };
   const nextLocal = sortPhotosDesc([saved, ...readLocalPhotos(storage).filter((p) => p.id !== id)]);
   writeLocalPhotos(storage, nextLocal);
+  clearMemoryPhotoCache();
 
   return { ...saved, live };
 }
@@ -197,5 +287,6 @@ export async function deleteMemoryPhoto(id, deps = {}) {
 
   const remaining = readLocalPhotos(storage).filter((p) => p.id !== id);
   writeLocalPhotos(storage, remaining);
+  clearMemoryPhotoCache();
   return { id, deleted: true };
 }

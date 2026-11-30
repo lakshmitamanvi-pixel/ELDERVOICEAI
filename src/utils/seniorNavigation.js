@@ -106,3 +106,120 @@ export function matchVoiceNavigationIntent(text) {
   if (!normalized) return null;
   return NAVIGATION_PHRASE_MAP.get(normalized) || null;
 }
+
+function levenshtein(a, b) {
+  const m = a.length;
+  const n = b.length;
+  const dp = Array.from({ length: m + 1 }, () => new Array(n + 1).fill(0));
+  for (let i = 0; i <= m; i++) dp[i][0] = i;
+  for (let j = 0; j <= n; j++) dp[0][j] = j;
+  for (let i = 1; i <= m; i++) {
+    for (let j = 1; j <= n; j++) {
+      const cost = a[i - 1] === b[j - 1] ? 0 : 1;
+      dp[i][j] = Math.min(dp[i - 1][j] + 1, dp[i][j - 1] + 1, dp[i - 1][j - 1] + cost);
+    }
+  }
+  return dp[m][n];
+}
+
+function fuzzyMatchFamilyMembers(queryText, familyMembers = []) {
+  const q = queryText.toLowerCase().trim();
+  if (!q || !Array.isArray(familyMembers) || familyMembers.length === 0) return [];
+
+  // 1. Exact full-name or first-name match
+  const exact = familyMembers.filter((p) => {
+    const full = String(p?.name || '').toLowerCase().trim();
+    const first = full.split(/\s+/)[0];
+    return full === q || first === q;
+  });
+  if (exact.length > 0) return exact;
+
+  // 2. Prefix / substring match
+  const prefix = familyMembers.filter((p) => {
+    const full = String(p?.name || '').toLowerCase().trim();
+    const first = full.split(/\s+/)[0];
+    return (q.length >= 2 && (full.startsWith(q) || first.startsWith(q) || full.includes(q)));
+  });
+  if (prefix.length > 0) return prefix;
+
+  // 3. Edit-distance fuzzy match
+  const maxDist = q.length >= 4 ? 2 : q.length === 3 ? 1 : 0;
+  if (maxDist === 0) return [];
+  return familyMembers.filter((p) => {
+    const full = String(p?.name || '').toLowerCase().trim();
+    const first = full.split(/\s+/)[0];
+    return levenshtein(q, first) <= maxDist || levenshtein(q, full) <= maxDist;
+  });
+}
+
+const GENERAL_PHOTO_PHRASES = new Set([
+  'show me my photos',
+  'show my photos',
+  'open my photos',
+  'my photos',
+  'show photos',
+  'open photos',
+  'show me photos',
+]);
+
+/**
+ * Fast-path voice reminiscence photo matcher (no LLM).
+ * Matches "show me my photos" and "show me photos of <person>".
+ * Normal questions return null so existing RAG/chat flows are unaffected.
+ */
+export function matchPhotoVoiceIntent(text, familyMembers = []) {
+  if (typeof text !== 'string') return null;
+  const normalized = text
+    .toLowerCase()
+    .replace(/[.!?,;:'"]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .replace(/^please\s+/, '')
+    .replace(/\s+please$/, '')
+    .trim();
+
+  if (!normalized) return null;
+
+  if (GENERAL_PHOTO_PHRASES.has(normalized)) {
+    return {
+      type: 'photos_general',
+      screen: 'memories',
+      spokenConfirmation: 'Opening your memories and photos',
+    };
+  }
+
+  const match =
+    normalized.match(/^(?:show me|show|open|see)\s+(?:the\s+)?(?:photos?|pictures?)\s+(?:of|with|for)\s+(.+)$/) ||
+    normalized.match(/^(?:photos?|pictures?)\s+(?:of|with|for)\s+(.+)$/);
+
+  if (!match) return null;
+
+  const personQuery = match[1].trim();
+  const matches = fuzzyMatchFamilyMembers(personQuery, familyMembers);
+
+  if (matches.length === 1) {
+    return {
+      type: 'person_photos',
+      screen: 'family',
+      personId: matches[0].id,
+      personName: matches[0].name,
+      spokenConfirmation: `Showing photos of ${matches[0].name}`,
+    };
+  }
+
+  if (matches.length > 1) {
+    const names = matches.map((m) => m.name).join(' or ');
+    return {
+      type: 'ambiguous_person',
+      matches,
+      spokenConfirmation: `Did you mean ${names}?`,
+    };
+  }
+
+  return {
+    type: 'person_not_found',
+    screen: 'family',
+    query: personQuery,
+    spokenConfirmation: `I couldn't find ${personQuery} in your family list. Opening family.`,
+  };
+}

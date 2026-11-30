@@ -12,7 +12,13 @@ import {
   validatePhotoLimits,
   buildMemoryPhotoRecord,
 } from '../src/utils/memoryPhotoValidation.js';
-import { uploadMemoryPhoto } from '../src/services/memoryPhotoService.js';
+import {
+  uploadMemoryPhoto,
+  listPhotosByPerson,
+  listPhotosByMemory,
+  clearMemoryPhotoCache,
+} from '../src/services/memoryPhotoService.js';
+import { matchPhotoVoiceIntent } from '../src/utils/seniorNavigation.js';
 
 function makeFakeJpegDataUrl(byteSize, { includeExif = false } = {}) {
   const buf = Buffer.alloc(byteSize, 0xaa);
@@ -323,4 +329,83 @@ test('Pipeline: uploadMemoryPhoto builds exact schema and enforces caregiver-onl
     () => buildMemoryPhotoRecord({ compressed: { dataUrl: 'bad', width: 10, height: 10, bytes: 10 } }),
     /base64 data URL/
   );
+});
+
+test('Scoped query + cache: writes sample photo doc and reads back by person_id', async () => {
+  clearMemoryPhotoCache();
+  const docs = new Map();
+  let personQueryCount = 0;
+
+  const adapter = {
+    async listPhotos() {
+      return Array.from(docs.values());
+    },
+    async listPhotosByPerson(pid) {
+      personQueryCount += 1;
+      return Array.from(docs.values()).filter((d) => d.person_id === pid);
+    },
+    async listPhotosByMemory(mid) {
+      return Array.from(docs.values()).filter((d) => d.memory_id === mid);
+    },
+    async addPhoto(id, data) {
+      const rec = { id, ...data };
+      docs.set(id, rec);
+      return rec;
+    },
+  };
+
+  const mock = createMockCompressionDeps({ srcWidth: 800, srcHeight: 600 });
+  const saved = await uploadMemoryPhoto(
+    {
+      file: { type: 'image/jpeg', size: 400 * 1024 },
+      caption: 'Sarah at the park',
+      person_id: 'fm-1',
+      taken_year: 2022,
+    },
+    { adapter, compressionDeps: mock.deps }
+  );
+
+  // First read hits scoped person query
+  const firstRead = await listPhotosByPerson('fm-1', { adapter });
+  assert.equal(firstRead.length, 1);
+  assert.equal(firstRead[0].id, saved.id);
+  assert.equal(firstRead[0].caption, 'Sarah at the park');
+  assert.equal(personQueryCount, 1);
+
+  // Second read hits session cache (no extra adapter query)
+  const secondRead = await listPhotosByPerson('fm-1', { adapter });
+  assert.equal(secondRead.length, 1);
+  assert.equal(personQueryCount, 1);
+
+  // Memory-scoped query returns empty for unlinked memory
+  const memRead = await listPhotosByMemory('pf-1', { adapter });
+  assert.equal(memRead.length, 0);
+});
+
+test('Voice photo fast-path: matches general, person fuzzy match, ambiguous, and ignores normal questions', () => {
+  const family = [
+    { id: 'fm-1', name: 'Sarah Vance', relationship: 'Daughter' },
+    { id: 'fm-2', name: 'Michael Vance', relationship: 'Son' },
+    { id: 'fm-3', name: 'Sarah Jane', relationship: 'Niece' },
+  ];
+
+  // General photos
+  const gen = matchPhotoVoiceIntent('show me my photos', family);
+  assert.equal(gen?.type, 'photos_general');
+  assert.equal(gen?.screen, 'memories');
+
+  // Unique fuzzy match ("mikael" -> Michael Vance)
+  const unique = matchPhotoVoiceIntent('show me photos of mikael', family);
+  assert.equal(unique?.type, 'person_photos');
+  assert.equal(unique?.screen, 'family');
+  assert.equal(unique?.personId, 'fm-2');
+
+  // Ambiguous match ("sarah" -> Sarah Vance or Sarah Jane)
+  const ambig = matchPhotoVoiceIntent('show me photos of sarah', family);
+  assert.equal(ambig?.type, 'ambiguous_person');
+  assert.equal(ambig?.matches.length, 2);
+
+  // Normal questions unaffected
+  assert.equal(matchPhotoVoiceIntent('tell me about Michael', family), null);
+  assert.equal(matchPhotoVoiceIntent('when did Sarah visit last week?', family), null);
 });
