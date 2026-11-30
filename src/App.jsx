@@ -186,10 +186,10 @@ export function App() {
   };
 
   const renderMedicationsSection = () => (
-    <div className="flex flex-col gap-4 min-w-0">
+    <div className="flex flex-col gap-[var(--space-2)] min-w-0">
       {medications.length === 0 ? (
-        <div className="bg-white border-3 border-elderBlue-200 rounded-3xl p-6 text-center">
-          <p className="text-xl font-bold text-elderBlue-950">No medications scheduled.</p>
+        <div className="bg-[var(--card)] rounded-[var(--radius)] p-[var(--space-4)] shadow-[var(--shadow)] text-center">
+          <p className="text-[20px] font-bold text-[var(--text)]">No medications scheduled.</p>
         </div>
       ) : (
         medications.map((med) => (
@@ -263,6 +263,7 @@ export function App() {
       <>
         <SeniorScreenLayout
           title={SENIOR_SCREEN_TITLES[seniorScreen] || 'Home'}
+          section={seniorScreen}
           onHome={() => navigateSeniorScreen('home')}
           emergencyStatus={emergencyStatus}
           testId={`senior-screen-${seniorScreen}`}

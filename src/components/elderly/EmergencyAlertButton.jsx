@@ -51,7 +51,7 @@ export const EmergencyAlertButton = ({
         className={`min-w-0 ${sizeClasses} font-bold tracking-wide flex items-center justify-center transition-transform duration-100 focus-visible:outline focus-visible:outline-[3px] focus-visible:outline-offset-[3px] focus-visible:outline-[var(--text)] ${
           alertSent
             ? 'bg-emeraldSuccess-700 text-white'
-            : isHome
+            : isHome || isFloating
             ? 'bg-[var(--sos)] hover:bg-[var(--sos-hover)] active:scale-[0.97] text-white'
             : 'bg-crimsonAlert-700 hover:bg-crimsonAlert-800 active:scale-[0.98] text-white shadow-alert-glow'
         }`}
