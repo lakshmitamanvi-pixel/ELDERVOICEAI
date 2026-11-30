@@ -333,6 +333,10 @@ export const MemoryPhotoManager = ({ familyMembers = [], personalFacts = [] }) =
               Cancel
             </button>
           </div>
+
+          <p className="text-sm font-medium text-elderBlue-700">
+            Photos are stored privately and only shown to the senior and caregivers.
+          </p>
         </form>
       )}
 
