@@ -272,3 +272,61 @@ export function getRemainingRoutinesToday(routines = [], logs = [], nowUTC = new
 
   return remaining.sort((a, b) => a.scheduledMs - b.scheduledMs);
 }
+
+/**
+ * Compute today's status ("done" | "pending" | "missed") for a routine in IST.
+ */
+export function getRoutineTodayStatus(routine, logs = [], nowUTC = new Date()) {
+  if (!routine) return 'pending';
+  const nowMs = nowUTC instanceof Date ? nowUTC.getTime() : new Date(nowUTC).getTime();
+  const todayIST = getISTParts(nowMs).dateStr;
+  const todaysOccs = getScheduledOccurrencesForISTDate(routine, todayIST);
+  if (todaysOccs.length === 0) return 'pending';
+
+  let anyDone = false;
+  let anyMissed = false;
+
+  for (const occ of todaysOccs) {
+    const matching = getLogsForOccurrence(logs, routine.id, occ.scheduledMs);
+    if (matching.some((l) => l.status === 'done')) {
+      anyDone = true;
+    } else if (
+      matching.some((l) => l.status === 'missed') ||
+      nowMs - occ.scheduledMs >= ROUTINE_WINDOW_MS
+    ) {
+      anyMissed = true;
+    }
+  }
+
+  if (anyMissed) return 'missed';
+  if (anyDone) return 'done';
+  return 'pending';
+}
+
+/**
+ * Return today's missed routines in IST for the caregiver "Today's patterns" card.
+ */
+export function getTodaysMissedRoutines(routines = [], logs = [], nowUTC = new Date()) {
+  if (!Array.isArray(routines)) return [];
+  const nowMs = nowUTC instanceof Date ? nowUTC.getTime() : new Date(nowUTC).getTime();
+  const todayIST = getISTParts(nowMs).dateStr;
+  const missed = [];
+
+  for (const routine of routines) {
+    if (!routine || routine.active === false) continue;
+    const occs = getScheduledOccurrencesForISTDate(routine, todayIST);
+    const hasMissed = occs.some((occ) => {
+      const matching = getLogsForOccurrence(logs, routine.id, occ.scheduledMs);
+      if (matching.some((l) => l.status === 'done')) return false;
+      return (
+        matching.some((l) => l.status === 'missed') ||
+        nowMs - occ.scheduledMs >= ROUTINE_WINDOW_MS
+      );
+    });
+    if (hasMissed) {
+      missed.push({ id: routine.id, title: routine.title });
+    }
+  }
+
+  return missed;
+}

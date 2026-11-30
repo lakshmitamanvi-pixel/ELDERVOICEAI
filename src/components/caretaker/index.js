@@ -8,3 +8,4 @@ export * from './ElderlyStatusCard.jsx';
 export * from './AlertNotificationFeed.jsx';
 export * from './DailyDigestCard.jsx';
 export * from './TodaysPatternsCard.jsx';
+export * from './DailyRoutinesManager.jsx';

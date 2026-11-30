@@ -18,6 +18,7 @@ import AppointmentManager from './AppointmentManager.jsx';
 import MemoryVaultManager from './MemoryVaultManager.jsx';
 import DailyDigestCard from './DailyDigestCard.jsx';
 import TodaysPatternsCard from './TodaysPatternsCard.jsx';
+import DailyRoutinesManager from './DailyRoutinesManager.jsx';
 import {
   subscribeToProfile,
   saveProfileData,
@@ -38,6 +39,13 @@ import {
   subscribeToCaregiverFlags,
   acknowledgeCaregiverFlag,
 } from '../../services/repeatAskService.js';
+import {
+  subscribeToRoutines,
+  subscribeToRoutineLogs,
+  saveRoutine,
+  deleteRoutine,
+} from '../../services/routineService.js';
+import { getTodaysMissedRoutines } from '../../utils/routineSchedule.js';
 
 export const CaretakerDashboard = ({ onProfileUpdated }) => {
   const [activeTab, setActiveTab] = useState('adherence');
@@ -46,6 +54,8 @@ export const CaretakerDashboard = ({ onProfileUpdated }) => {
   const [appointments, setAppointments] = useState([]);
   const [digests, setDigests] = useState([]);
   const [caregiverFlags, setCaregiverFlags] = useState([]);
+  const [routines, setRoutines] = useState([]);
+  const [routineLogs, setRoutineLogs] = useState([]);
 
   const [isLoading, setIsLoading] = useState(true);
   const [isLiveFirestore, setIsLiveFirestore] = useState(false);
@@ -83,12 +93,22 @@ export const CaretakerDashboard = ({ onProfileUpdated }) => {
       setCaregiverFlags(data);
     });
 
+    const unsubRoutines = subscribeToRoutines((data) => {
+      setRoutines(data);
+    });
+
+    const unsubRoutineLogs = subscribeToRoutineLogs((data) => {
+      setRoutineLogs(data);
+    });
+
     return () => {
       unsubProfile();
       unsubMeds();
       unsubApts();
       unsubDigests();
       unsubFlags();
+      unsubRoutines();
+      unsubRoutineLogs();
     };
   }, []);
 
@@ -357,7 +377,21 @@ export const CaretakerDashboard = ({ onProfileUpdated }) => {
 
           <TodaysPatternsCard
             flags={caregiverFlags}
+            missedRoutines={getTodaysMissedRoutines(routines, routineLogs)}
             onAcknowledge={acknowledgeCaregiverFlag}
+          />
+
+          <DailyRoutinesManager
+            routines={routines}
+            routineLogs={routineLogs}
+            onSaveRoutine={async (payload) => {
+              const saved = await saveRoutine(payload);
+              showNotification(`Saved routine "${saved.title}".`);
+            }}
+            onDeleteRoutine={async (id) => {
+              await deleteRoutine(id);
+              showNotification('Routine removed (past logs kept).');
+            }}
           />
 
           <nav
