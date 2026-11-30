@@ -35,6 +35,7 @@ export function App() {
   const [isVoiceListening, setIsVoiceListening] = useState(false);
   const [isVoiceProcessing, setIsVoiceProcessing] = useState(false);
   const [isInputFocused, setIsInputFocused] = useState(false);
+  const [selectedFamilyPersonId, setSelectedFamilyPersonId] = useState(null);
   const voiceAssistantRef = useRef(null);
 
   useEffect(() => {
@@ -56,12 +57,13 @@ export function App() {
     return () => window.removeEventListener('popstate', handlePopState);
   }, []);
 
-  const navigateSeniorScreen = (screen) => {
+  const navigateSeniorScreen = (screen, options = {}) => {
     const targetScreen = SENIOR_ROUTES[screen] ? screen : 'home';
     const targetPath = SENIOR_ROUTES[targetScreen];
     if (window.location.pathname !== targetPath) {
       window.history.pushState({ seniorScreen: targetScreen }, '', targetPath);
     }
+    setSelectedFamilyPersonId(targetScreen === 'family' ? options?.personId || null : null);
     setSeniorScreen(targetScreen);
   };
 
@@ -269,7 +271,9 @@ export function App() {
           testId={`senior-screen-${seniorScreen}`}
         >
           {seniorScreen === 'medicines' && renderMedicationsSection()}
-          {seniorScreen === 'family' && <SeniorFamilyScreen profile={profile || {}} />}
+          {seniorScreen === 'family' && (
+            <SeniorFamilyScreen profile={profile || {}} initialPersonId={selectedFamilyPersonId} />
+          )}
           {seniorScreen === 'memories' && <SeniorMemoriesScreen profile={profile || {}} />}
           {seniorScreen === 'talk' && (
             <SeniorVoiceAssistant
@@ -279,6 +283,7 @@ export function App() {
               onInputFocusChange={setIsInputFocused}
               onRoutineDone={() => handleRoutineDone(activeRoutineCard)}
               onNavigate={navigateSeniorScreen}
+              familyMembers={profile?.memoryVault?.familyMembers || []}
             />
           )}
         </SeniorScreenLayout>

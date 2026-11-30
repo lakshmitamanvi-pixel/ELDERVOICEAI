@@ -16,9 +16,9 @@ import { handleVoice, LatencyLogger, FILLER_TIMEOUT_MS } from '../../services/ge
 import { sendEmergencyEmailAlert } from '../../services/email.js';
 import { logActivityEvent, logSosTriggered } from '../../services/loggingService.js';
 import { SUPPORTED_LANGUAGES, getTranslation } from '../../utils/multilingual.js';
-import { matchVoiceNavigationIntent } from '../../utils/seniorNavigation.js';
+import { matchVoiceNavigationIntent, matchPhotoVoiceIntent } from '../../utils/seniorNavigation.js';
 
-export const SeniorVoiceAssistant = forwardRef(({ onAssistantResponse, onListeningChange, onInputFocusChange, onProcessingChange, onRoutineDone, onNavigate }, ref) => {
+export const SeniorVoiceAssistant = forwardRef(({ onAssistantResponse, onListeningChange, onInputFocusChange, onProcessingChange, onRoutineDone, onNavigate, familyMembers = [] }, ref) => {
   const [isListening, setIsListening] = useState(false);
   const [transcript, setTranscript] = useState('');
   const [interimTranscript, setInterimTranscript] = useState('');
@@ -64,6 +64,19 @@ export const SeniorVoiceAssistant = forwardRef(({ onAssistantResponse, onListeni
       pipelineRef.current.cancel();
     }
     stopSpeech();
+
+    const photoMatch = onNavigate ? matchPhotoVoiceIntent(spokenText, familyMembers) : null;
+    if (photoMatch) {
+      setTranscript(spokenText);
+      setAiResponse(photoMatch.spokenConfirmation);
+      if (speechEnabled && isSpeechSynthesisSupported()) {
+        speak(photoMatch.spokenConfirmation, selectedLanguage, { rate: 0.9, pitch: 1.0 }).catch(() => {});
+      }
+      if (photoMatch.screen) {
+        onNavigate(photoMatch.screen, { personId: photoMatch.personId || null });
+      }
+      return;
+    }
 
     const navMatch = onNavigate ? matchVoiceNavigationIntent(spokenText) : null;
     if (navMatch) {

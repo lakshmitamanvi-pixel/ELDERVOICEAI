@@ -34,5 +34,35 @@ service cloud.firestore {
         && request.resource.data.resolved_at is string;
       allow delete: if false;
     }
+
+    // Memory photos: caregiver-created only, scoped to primary owner, payload-validated
+    match /memory_photos/{photoId} {
+      allow read: if resource.data.owner == 'primary';
+      allow create: if request.resource.data.keys().hasAll([
+          'owner', 'caption', 'data_url', 'width', 'height', 'bytes', 'created_at', 'created_by'
+        ])
+        && request.resource.data.owner == 'primary'
+        && request.resource.data.created_by == 'caregiver'
+        && request.resource.data.caption is string
+        && request.resource.data.caption.size() <= 140
+        && request.resource.data.data_url is string
+        && request.resource.data.data_url.matches('^data:image/jpeg;base64,.*')
+        && request.resource.data.width is int
+        && request.resource.data.width > 0
+        && request.resource.data.width <= 1024
+        && request.resource.data.height is int
+        && request.resource.data.height > 0
+        && request.resource.data.height <= 1024
+        && request.resource.data.bytes is int
+        && request.resource.data.bytes > 0
+        && request.resource.data.bytes <= 358400
+        && request.resource.data.created_at is string
+        && (!('memory_id' in request.resource.data) || request.resource.data.memory_id == null || request.resource.data.memory_id is string)
+        && (!('person_id' in request.resource.data) || request.resource.data.person_id == null || request.resource.data.person_id is string)
+        && (!('taken_year' in request.resource.data) || request.resource.data.taken_year == null || (request.resource.data.taken_year is int && request.resource.data.taken_year >= 1000 && request.resource.data.taken_year <= 9999));
+      allow update: if false;
+      allow delete: if resource.data.owner == 'primary'
+        && resource.data.created_by == 'caregiver';
+    }
   }
 }
