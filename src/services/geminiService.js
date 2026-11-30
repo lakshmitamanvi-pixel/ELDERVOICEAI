@@ -1,7 +1,7 @@
 import { GoogleGenAI, Type } from '@google/genai';
 import { SentenceBoundarySplitter } from './speechService.js';
 import { retrieve } from './memory_retriever.js';
-import { processRepeatAsk, cacheRepeatAnswer } from './repeatAskService.js';
+import { processRepeatAsk } from './repeatAskService.js';
 import { prependWarmPhrase, UNKNOWN_INTENT_KEY } from '../utils/repeatAsk.js';
 import { getRemainingRoutinesToday } from '../utils/routineSchedule.js';
 
@@ -444,6 +444,7 @@ export const checkFastPath = (transcript = '', lang = 'en-US', extraContext = {}
     return {
       handled: true,
       intent: 'time_date',
+      isDateOnly: isDateQuery && !isTimeQuery,
       reply,
       actionTrigger: { type: 'NONE', targetId: null },
     };
@@ -1299,7 +1300,10 @@ export async function handleVoice(transcript, options = {}) {
       },
       options.repeatDeps
     );
-    const finalReply = prependWarmPhrase(fastPathResult.reply, repeatMeta.repeatCount);
+    const finalReply =
+      repeatMeta.key !== UNKNOWN_INTENT_KEY
+        ? prependWarmPhrase(fastPathResult.reply, repeatMeta.repeatCount)
+        : fastPathResult.reply;
     if (typeof onSentence === 'function') {
       onSentence(finalReply);
     }
@@ -1360,50 +1364,6 @@ export async function handleVoice(transcript, options = {}) {
 
   const promptWithContext = `QUESTION:\n${cleanText}\n\n${contextBlock}`;
 
-  const preRouteResult = {
-    intent: options.intentKey || 'assistant_response',
-    retrievedFactIds: factIds,
-  };
-  const repeatMeta = await processRepeatAsk(
-    {
-      routeResult: preRouteResult,
-      nowUTC: options.nowUTC,
-    },
-    options.repeatDeps
-  );
-
-  if (repeatMeta.isRepeat && repeatMeta.cachedAnswer) {
-    const finalReply = prependWarmPhrase(repeatMeta.cachedAnswer, repeatMeta.repeatCount);
-    if (typeof onSentence === 'function') {
-      onSentence(finalReply);
-    }
-    if (typeof onToken === 'function') {
-      onToken(finalReply, finalReply);
-    }
-    return {
-      intent: 'assistant_response',
-      reply: finalReply,
-      model: 'repeat-cache',
-      fallbackTriggered: false,
-      errorType: null,
-      statusCode: 200,
-      failureReason: null,
-      ttftMs: 0,
-      totalLatencyMs: retrievalDurationMs,
-      finishReason: 'STOP',
-      usageMetadata: null,
-      actionTrigger: { type: 'NONE', targetId: null },
-      fastPath: false,
-      retrievedFactIds: factIds,
-      retrievalMs: retrievalDurationMs,
-      intentKey: repeatMeta.key,
-      repeatCount: repeatMeta.repeatCount,
-      isRepeat: repeatMeta.isRepeat,
-      shouldFlag: repeatMeta.shouldFlag,
-      logger,
-    };
-  }
-
   // Guaranteed SOS path: if emergency words detected, still allow SOS alert if call_llm fails or returns canned
   const llmRunner = typeof options.callLlmFn === 'function' ? options.callLlmFn : call_llm;
   const result = await llmRunner(promptWithContext, {
@@ -1429,16 +1389,9 @@ export async function handleVoice(transcript, options = {}) {
     };
   }
 
-  if (result.model !== 'canned' && repeatMeta.key !== UNKNOWN_INTENT_KEY && result.text) {
-    await cacheRepeatAnswer(repeatMeta.key, result.text, options.nowUTC, options.repeatDeps);
-  }
-
-  const finalLlmReply =
-    result.model !== 'canned' ? prependWarmPhrase(result.text, repeatMeta.repeatCount) : result.text;
-
   return {
     intent: result.model === 'canned' ? 'unknown' : 'assistant_response',
-    reply: finalLlmReply,
+    reply: result.text,
     model: result.model,
     fallbackTriggered: Boolean(result.fallbackTriggered),
     errorType: result.errorType || null,
@@ -1452,10 +1405,10 @@ export async function handleVoice(transcript, options = {}) {
     fastPath: false,
     retrievedFactIds: factIds,
     retrievalMs: retrievalDurationMs,
-    intentKey: repeatMeta.key,
-    repeatCount: repeatMeta.repeatCount,
-    isRepeat: repeatMeta.isRepeat,
-    shouldFlag: repeatMeta.shouldFlag,
+    intentKey: UNKNOWN_INTENT_KEY,
+    repeatCount: 0,
+    isRepeat: false,
+    shouldFlag: false,
     logger,
   };
 }

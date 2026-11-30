@@ -84,45 +84,47 @@ function createMockFirestoreAdapter({ failSaveCount = 0 } = {}) {
   assert.equal(serializedFlags.includes(rawQuestion), false);
 }
 
-// 2. LLM/RAG answer caching + reuse on repeat
+// 2. Regression: 5 different free-chat questions -> 5 different LLM calls, no cache hit, no phrase prefix, no flag
 {
   resetRepeatStateCache();
   const mock = createMockFirestoreAdapter();
   const nowDay1 = new Date('2026-11-27T05:00:00.000Z');
   let llmCalls = 0;
 
-  const mockCallLlm = async () => {
+  const mockCallLlm = async (prompt) => {
     llmCalls += 1;
-    return { text: 'You taught English Literature for 32 years.', model: 'mock-llm' };
+    return { text: `Fresh reply #${llmCalls} for ${prompt.split('\n')[1]}`, model: 'mock-llm' };
   };
 
-  const r1 = await handleVoice('Tell me about my teaching career', {
-    intentKey: 'ask_fact:pf-1',
-    nowUTC: nowDay1,
-    repeatDeps: { adapter: mock.adapter },
-    callLlmFn: mockCallLlm,
-  });
-  assert.equal(llmCalls, 1);
-  assert.equal(r1.reply, 'You taught English Literature for 32 years.');
+  const freeChatQuestions = [
+    'tell me a story',
+    'I feel lonely',
+    'who is Priya',
+    "what's the weather",
+    'tell me about my wedding',
+  ];
 
-  const r2 = await handleVoice('Tell me about my teaching career', {
-    intentKey: 'ask_fact:pf-1',
-    nowUTC: nowDay1,
-    repeatDeps: { adapter: mock.adapter },
-    callLlmFn: mockCallLlm,
-  });
-  assert.equal(llmCalls, 1); // reused cache
-  assert.equal(r2.model, 'repeat-cache');
-  assert.equal(r2.reply, 'You taught English Literature for 32 years.');
+  const replies = [];
+  for (let i = 0; i < freeChatQuestions.length; i += 1) {
+    const res = await handleVoice(freeChatQuestions[i], {
+      nowUTC: nowDay1,
+      repeatDeps: { adapter: mock.adapter },
+      callLlmFn: mockCallLlm,
+    });
+    assert.equal(res.fastPath, false);
+    assert.equal(res.intentKey, 'chat:other');
+    assert.equal(res.repeatCount, 0);
+    assert.equal(res.isRepeat, false);
+    assert.equal(res.shouldFlag, false);
+    assert.notEqual(res.model, 'repeat-cache');
+    assert.equal(/^(Of course\.|Happy to help with that\.|Sure\.)\s/.test(res.reply), false);
+    replies.push(res.reply);
+  }
 
-  const r3 = await handleVoice('Tell me about my teaching career', {
-    intentKey: 'ask_fact:pf-1',
-    nowUTC: nowDay1,
-    repeatDeps: { adapter: mock.adapter },
-    callLlmFn: mockCallLlm,
-  });
-  assert.equal(llmCalls, 1);
-  assert.equal(r3.reply, 'Of course. You taught English Literature for 32 years.');
+  assert.equal(llmCalls, 5);
+  assert.equal(new Set(replies).size, 5);
+  assert.equal(mock.getFlags().length, 0);
+  assert.equal(mock.getRepeatStateDoc(), null);
 }
 
 // 3. Write failure resilience: chat doesn't break and retries on next ask
@@ -166,7 +168,7 @@ function createMockFirestoreAdapter({ failSaveCount = 0 } = {}) {
   assert.equal(rAfter.isRepeat, false);
   assert.equal(mock.getRepeatStateDoc().date, '2026-11-28');
   assert.deepEqual(mock.getRepeatStateDoc().counts, { ask_time: 1 });
-  assert.deepEqual(mock.getRepeatStateDoc().answers, {});
+  assert.equal(mock.getRepeatStateDoc().answers, undefined);
 }
 
 console.log('ALL_REPEAT_ASK_FLOW_TESTS_PASSED');

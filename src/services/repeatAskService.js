@@ -4,6 +4,7 @@ import {
   getDoc,
   setDoc,
   updateDoc,
+  deleteField,
   onSnapshot,
   query,
   orderBy,
@@ -28,6 +29,7 @@ const LOCAL_FLAGS_KEY = 'eldervoice_caregiver_flags';
 
 let inMemoryState = null;
 let pendingStateSync = false;
+let staleAnswersMigrationDone = false;
 
 function sanitizeDocId(value) {
   return String(value).replace(/[^a-zA-Z0-9_-]/g, '_');
@@ -83,6 +85,15 @@ function defaultFirestoreAdapter() {
       const ref = doc(db, CAREGIVER_FLAGS_COLLECTION, flagId);
       await updateDoc(ref, { acknowledged: true });
     },
+    async clearRepeatAnswers() {
+      const ref = doc(db, REPEAT_STATE_COLLECTION, REPEAT_STATE_DOC_ID);
+      const snap = await getDoc(ref);
+      if (snap.exists() && snap.data()?.answers !== undefined) {
+        await updateDoc(ref, { answers: deleteField() });
+        return true;
+      }
+      return false;
+    },
   };
 }
 
@@ -92,6 +103,37 @@ function defaultFirestoreAdapter() {
 export function resetRepeatStateCache() {
   inMemoryState = null;
   pendingStateSync = false;
+  staleAnswersMigrationDone = false;
+}
+
+/**
+ * One-time startup migration: delete stale `repeat_state/primary.answers` in Firestore
+ * and strip `answers` from localStorage so old cached LLM replies are never replayed.
+ */
+export async function clearStaleRepeatAnswersMigration(deps = {}) {
+  if (staleAnswersMigrationDone && !deps.force) {
+    return { migrated: false, skipped: true };
+  }
+
+  const storage = getStorage(deps.storage);
+  const localState = readJson(storage, LOCAL_STATE_KEY, null);
+  if (localState && typeof localState === 'object' && 'answers' in localState) {
+    const { answers: _removed, ...rest } = localState;
+    writeJson(storage, LOCAL_STATE_KEY, rest);
+  }
+
+  const adapter = deps.adapter !== undefined ? deps.adapter : defaultFirestoreAdapter();
+  let clearedFirestore = false;
+  if (adapter?.clearRepeatAnswers) {
+    try {
+      clearedFirestore = Boolean(await adapter.clearRepeatAnswers());
+    } catch (err) {
+      console.warn('[repeatAskService] Failed to clear stale repeat_state/primary.answers:', err?.message || err);
+    }
+  }
+
+  staleAnswersMigrationDone = true;
+  return { migrated: true, clearedFirestore };
 }
 
 /**
@@ -122,7 +164,7 @@ export async function readRepeatState(deps = {}) {
   }
 
   if (!rawState || rawState.date !== todayIST) {
-    const fresh = { date: todayIST, counts: {}, answers: {} };
+    const fresh = { date: todayIST, counts: {} };
     inMemoryState = fresh;
     return fresh;
   }
@@ -130,7 +172,6 @@ export async function readRepeatState(deps = {}) {
   const normalized = {
     date: rawState.date,
     counts: rawState.counts && typeof rawState.counts === 'object' ? { ...rawState.counts } : {},
-    answers: rawState.answers && typeof rawState.answers === 'object' ? { ...rawState.answers } : {},
   };
   inMemoryState = normalized;
   return normalized;
@@ -163,9 +204,9 @@ export async function writeRepeatState(state, deps = {}) {
 }
 
 /**
- * Apply registerAsk to repeat_state/primary, update cached LLM answer if needed,
+ * Apply registerAsk to repeat_state/primary,
  * persist state (retrying on failure), and emit a deduplicated caregiver_flags doc at threshold 4.
- * Never stores raw question text.
+ * Never stores raw question text or cached answers.
  */
 export async function processRepeatAsk(
   {
@@ -173,7 +214,6 @@ export async function processRepeatAsk(
     nowUTC = new Date(),
     tz = DEFAULT_TIMEZONE,
     entityName = null,
-    answerToCache = null,
   } = {},
   deps = {}
 ) {
@@ -187,22 +227,9 @@ export async function processRepeatAsk(
   );
 
   const sameDay = currentState.date === nextCoreState.date;
-  const nextAnswers = sameDay && currentState.answers ? { ...currentState.answers } : {};
-  const existingCachedAnswer = key !== UNKNOWN_INTENT_KEY ? nextAnswers[key] || null : null;
-
-  if (
-    key !== UNKNOWN_INTENT_KEY &&
-    typeof answerToCache === 'string' &&
-    answerToCache.trim() &&
-    !nextAnswers[key]
-  ) {
-    nextAnswers[key] = answerToCache.trim();
-  }
-
   const nextState = {
     date: nextCoreState.date,
     counts: nextCoreState.counts,
-    answers: nextAnswers,
   };
 
   if (key !== UNKNOWN_INTENT_KEY || !sameDay || pendingStateSync) {
@@ -229,30 +256,9 @@ export async function processRepeatAsk(
     repeatCount,
     isRepeat,
     shouldFlag,
-    cachedAnswer: existingCachedAnswer,
     state: nextState,
     flagResult,
   };
-}
-
-/**
- * Cache an LLM/RAG answer for a tracked key on today's repeat_state/primary.
- */
-export async function cacheRepeatAnswer(key, answerText, nowUTC = new Date(), deps = {}) {
-  if (!key || key === UNKNOWN_INTENT_KEY || typeof answerText !== 'string' || !answerText.trim()) {
-    return null;
-  }
-  const currentState = await readRepeatState({ ...deps, nowUTC });
-  const nextState = {
-    date: currentState.date,
-    counts: { ...currentState.counts },
-    answers: {
-      ...currentState.answers,
-      [key]: answerText.trim(),
-    },
-  };
-  await writeRepeatState(nextState, deps);
-  return nextState;
 }
 
 async function writeCaregiverFlag(flagId, flagData, deps = {}) {
