@@ -16,8 +16,9 @@ import { handleVoice, LatencyLogger, FILLER_TIMEOUT_MS } from '../../services/ge
 import { sendEmergencyEmailAlert } from '../../services/email.js';
 import { logActivityEvent, logSosTriggered } from '../../services/loggingService.js';
 import { SUPPORTED_LANGUAGES, getTranslation } from '../../utils/multilingual.js';
+import { matchVoiceNavigationIntent } from '../../utils/seniorNavigation.js';
 
-export const SeniorVoiceAssistant = forwardRef(({ onAssistantResponse, onListeningChange, onInputFocusChange, onProcessingChange, onRoutineDone }, ref) => {
+export const SeniorVoiceAssistant = forwardRef(({ onAssistantResponse, onListeningChange, onInputFocusChange, onProcessingChange, onRoutineDone, onNavigate }, ref) => {
   const [isListening, setIsListening] = useState(false);
   const [transcript, setTranscript] = useState('');
   const [interimTranscript, setInterimTranscript] = useState('');
@@ -63,6 +64,17 @@ export const SeniorVoiceAssistant = forwardRef(({ onAssistantResponse, onListeni
       pipelineRef.current.cancel();
     }
     stopSpeech();
+
+    const navMatch = onNavigate ? matchVoiceNavigationIntent(spokenText) : null;
+    if (navMatch) {
+      setTranscript(spokenText);
+      setAiResponse(navMatch.spokenConfirmation);
+      if (speechEnabled && isSpeechSynthesisSupported()) {
+        speak(navMatch.spokenConfirmation, selectedLanguage, { rate: 0.9, pitch: 1.0 }).catch(() => {});
+      }
+      onNavigate(navMatch.screen);
+      return;
+    }
 
     const logger = new LatencyLogger(spokenText);
     setIsProcessing(true);

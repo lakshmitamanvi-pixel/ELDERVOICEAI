@@ -1,8 +1,18 @@
 import React, { useState, useEffect, useRef } from 'react';
-import { User, Users, Heart, Shield, Mic } from 'lucide-react';
-import { SeniorVoiceAssistant, EmergencyAlertButton, MedicationReminderCard, MemoryPeopleSection, RoutineNudgeCard } from './components/elderly/index.js';
+import { User, Users, Heart, Shield } from 'lucide-react';
+import {
+  SeniorVoiceAssistant,
+  EmergencyAlertButton,
+  MedicationReminderCard,
+  RoutineNudgeCard,
+  SeniorHomeScreen,
+  SeniorScreenLayout,
+  SeniorFamilyScreen,
+  SeniorMemoriesScreen,
+} from './components/elderly/index.js';
 import { CaretakerDashboard } from './components/caretaker/index.js';
 import { formatSeniorDate, formatSeniorTime } from './utils/formatters.js';
+import { SENIOR_ROUTES, getSeniorScreenFromPath, isKnownSeniorPath } from './utils/seniorNavigation.js';
 import { subscribeToMedications, logMedicationDoseStatus, subscribeToProfile } from './services/caretakerService.js';
 import { subscribeToRoutines, subscribeToRoutineLogs, logRoutineEvent } from './services/routineService.js';
 import { evaluateRoutineNudges, NUDGE_POLL_INTERVAL_MS } from './services/routineNudgeController.js';
@@ -14,6 +24,7 @@ import { logSosTriggered, logActivityEvent, flushPendingLogs } from './services/
 
 export function App() {
   const [activeTab, setActiveTab] = useState('senior');
+  const [seniorScreen, setSeniorScreen] = useState(() => getSeniorScreenFromPath(window.location.pathname));
   const [currentTime, setCurrentTime] = useState(new Date());
   const [medications, setMedications] = useState([]);
   const [routines, setRoutines] = useState([]);
@@ -30,6 +41,29 @@ export function App() {
     const timer = setInterval(() => setCurrentTime(new Date()), 1000);
     return () => clearInterval(timer);
   }, []);
+
+  useEffect(() => {
+    if (!isKnownSeniorPath(window.location.pathname)) {
+      window.history.replaceState({ seniorScreen: 'home' }, '', SENIOR_ROUTES.home);
+      setSeniorScreen('home');
+    }
+
+    const handlePopState = () => {
+      setSeniorScreen(getSeniorScreenFromPath(window.location.pathname));
+    };
+
+    window.addEventListener('popstate', handlePopState);
+    return () => window.removeEventListener('popstate', handlePopState);
+  }, []);
+
+  const navigateSeniorScreen = (screen) => {
+    const targetScreen = SENIOR_ROUTES[screen] ? screen : 'home';
+    const targetPath = SENIOR_ROUTES[targetScreen];
+    if (window.location.pathname !== targetPath) {
+      window.history.pushState({ seniorScreen: targetScreen }, '', targetPath);
+    }
+    setSeniorScreen(targetScreen);
+  };
 
   useEffect(() => {
     checkStartupHealth().catch((err) => {
@@ -151,6 +185,116 @@ export function App() {
     }
   };
 
+  const renderMedicationsSection = () => (
+    <div className="flex flex-col gap-4 min-w-0">
+      {medications.length === 0 ? (
+        <div className="bg-white border-3 border-elderBlue-200 rounded-3xl p-6 text-center">
+          <p className="text-xl font-bold text-elderBlue-950">No medications scheduled.</p>
+        </div>
+      ) : (
+        medications.map((med) => (
+          <MedicationReminderCard
+            key={med.id}
+            medication={{
+              ...med,
+              id: med.id,
+              name: med.name,
+              dosage: med.dosage,
+              time:
+                med.schedule_type === 'as_needed'
+                  ? 'As needed'
+                  : Array.isArray(med.times_of_day) && med.times_of_day.length > 0
+                  ? med.times_of_day.join(', ')
+                  : med.scheduleTime,
+              taken: med.status === 'confirmed',
+            }}
+            onToggleTaken={handleToggleMedication}
+          />
+        ))
+      )}
+    </div>
+  );
+
+  const renderSeniorRoutineOverlay = () => {
+    if (activeTab !== 'senior' || !activeRoutineCard) return null;
+    return (
+      <div
+        role="dialog"
+        aria-modal="true"
+        aria-label="Daily Routine Reminder"
+        className="fixed inset-0 z-50 bg-elderBlue-950/60 backdrop-blur-sm flex items-center justify-center p-4"
+      >
+        <div className="w-full max-w-xl min-w-0">
+          <RoutineNudgeCard
+            routine={activeRoutineCard}
+            onDone={handleRoutineDone}
+            onLater={handleRoutineLater}
+          />
+        </div>
+      </div>
+    );
+  };
+
+  const SENIOR_SCREEN_TITLES = {
+    medicines: 'Medicines',
+    family: 'Family',
+    memories: 'Memories',
+    talk: 'Talk',
+  };
+
+  if (activeTab === 'senior' && seniorScreen === 'home') {
+    return (
+      <>
+        <SeniorHomeScreen
+          profile={profile}
+          currentTime={currentTime}
+          onNavigate={navigateSeniorScreen}
+          onSwitchToCaregiver={() => setActiveTab('caretaker')}
+          onTriggerAlert={handleEmergencyAlert}
+          emergencyStatus={emergencyStatus}
+        />
+        {renderSeniorRoutineOverlay()}
+      </>
+    );
+  }
+
+  if (activeTab === 'senior') {
+    return (
+      <>
+        <SeniorScreenLayout
+          title={SENIOR_SCREEN_TITLES[seniorScreen] || 'Home'}
+          onHome={() => navigateSeniorScreen('home')}
+          emergencyStatus={emergencyStatus}
+          testId={`senior-screen-${seniorScreen}`}
+        >
+          {seniorScreen === 'medicines' && renderMedicationsSection()}
+          {seniorScreen === 'family' && <SeniorFamilyScreen profile={profile || {}} />}
+          {seniorScreen === 'memories' && <SeniorMemoriesScreen profile={profile || {}} />}
+          {seniorScreen === 'talk' && (
+            <SeniorVoiceAssistant
+              ref={voiceAssistantRef}
+              onListeningChange={setIsVoiceListening}
+              onProcessingChange={setIsVoiceProcessing}
+              onInputFocusChange={setIsInputFocused}
+              onRoutineDone={() => handleRoutineDone(activeRoutineCard)}
+              onNavigate={navigateSeniorScreen}
+            />
+          )}
+        </SeniorScreenLayout>
+
+        <div
+          role="region"
+          aria-label="Emergency SOS"
+          className="fixed z-40 right-3 sm:right-6 bottom-[max(0.75rem,env(safe-area-inset-bottom))]"
+        >
+          <EmergencyAlertButton variant="floating" onTriggerAlert={handleEmergencyAlert} />
+        </div>
+
+        {renderSeniorRoutineOverlay()}
+      </>
+    );
+  }
+
   return (
     <div className="min-h-dvh-screen bg-warmWhite flex flex-col w-full max-w-full">
       <header className="bg-elderBlue-900 text-warmWhite border-b-4 border-elderBlue-950 safe-area-top py-4 sm:py-5 px-3 sm:px-8 shadow-lg">
@@ -217,71 +361,10 @@ export function App() {
       </nav>
 
       <main className="max-w-6xl w-full mx-auto px-3 sm:px-8 py-5 sm:py-6 flex-1 min-w-0">
-        {activeTab === 'senior' ? (
-          <div className="space-y-6 sm:space-y-8">
-            <section aria-labelledby="assistant-heading">
-              <h2 id="assistant-heading" className="text-2xl font-bold text-elderBlue-950 mb-3">
-                Voice Assistant & Companion
-              </h2>
-              <SeniorVoiceAssistant
-                ref={voiceAssistantRef}
-                onListeningChange={setIsVoiceListening}
-                onProcessingChange={setIsVoiceProcessing}
-                onInputFocusChange={setIsInputFocused}
-                onRoutineDone={() => handleRoutineDone(activeRoutineCard)}
-              />
-            </section>
-
-            {activeRoutineCard && (
-              <RoutineNudgeCard
-                routine={activeRoutineCard}
-                onDone={handleRoutineDone}
-                onLater={handleRoutineLater}
-              />
-            )}
-
-            <section aria-labelledby="medications-heading" className="space-y-4">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <h2 id="medications-heading" className="text-2xl font-bold text-elderBlue-950">
-                  Daily Medication Schedule
-                </h2>
-                <span className="text-base sm:text-lg font-bold text-elderBlue-700 bg-elderBlue-100 px-4 py-1.5 rounded-full">
-                  Real-time Schedule
-                </span>
-              </div>
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                {medications.map((med) => (
-                  <MedicationReminderCard
-                    key={med.id}
-                    medication={{
-                      ...med,
-                      id: med.id,
-                      name: med.name,
-                      dosage: med.dosage,
-                      time:
-                        med.schedule_type === 'as_needed'
-                          ? 'As needed'
-                          : Array.isArray(med.times_of_day) && med.times_of_day.length > 0
-                          ? med.times_of_day.join(', ')
-                          : med.scheduleTime,
-                      taken: med.status === 'confirmed',
-                    }}
-                    onToggleTaken={handleToggleMedication}
-                  />
-                ))}
-              </div>
-            </section>
-
-            <section aria-labelledby="memories-heading">
-              <MemoryPeopleSection profile={profile || {}} />
-            </section>
-          </div>
-        ) : (
-          <section aria-labelledby="caretaker-heading">
-            <h2 id="caretaker-heading" className="sr-only">Caretaker Dashboard</h2>
-            <CaretakerDashboard onProfileUpdated={setProfile} />
-          </section>
-        )}
+        <section aria-labelledby="caretaker-heading">
+          <h2 id="caretaker-heading" className="sr-only">Caretaker Dashboard</h2>
+          <CaretakerDashboard onProfileUpdated={setProfile} />
+        </section>
       </main>
 
       <footer className="bg-elderBlue-950 text-warmWhite py-5 px-4 border-t-4 border-elderBlue-900 mt-8 safe-area-bottom">
@@ -295,36 +378,6 @@ export function App() {
           </p>
         </div>
       </footer>
-
-      {activeTab === 'senior' && !isInputFocused && (
-        <div
-          role="region"
-          aria-label="Quick Thumb Actions"
-          className="sticky bottom-0 z-30 w-full bg-warmWhite/95 backdrop-blur-md border-t-3 border-elderBlue-200 safe-area-bottom pt-2.5 shadow-[0_-6px_20px_rgba(11,42,74,0.12)]"
-        >
-          <div className="max-w-6xl mx-auto grid grid-cols-2 gap-2.5 sm:gap-4">
-            <button
-              type="button"
-              onClick={() => voiceAssistantRef.current?.toggleListening()}
-              aria-label={isVoiceListening ? 'Stop listening' : 'Tap to speak with assistant'}
-              className={`min-h-[60px] w-full min-w-0 px-3 sm:px-5 py-3 rounded-2xl font-bold text-lg sm:text-xl flex items-center justify-center gap-2 shadow-lg transition-all focus:outline-none focus:ring-4 ${
-                isVoiceListening
-                  ? 'bg-emeraldSuccess-700 text-white animate-pulse focus:ring-emeraldSuccess-300 ring-4 ring-emeraldSuccess-400'
-                  : 'bg-elderBlue-900 hover:bg-elderBlue-950 text-warmWhite focus:ring-elderBlue-400'
-              }`}
-            >
-              <Mic className="w-6 h-6 sm:w-7 sm:h-7 stroke-[2.5] flex-shrink-0" aria-hidden="true" />
-              <span className="leading-tight text-center">
-                {isVoiceListening ? 'Listening...' : 'Tap to Speak'}
-              </span>
-            </button>
-
-            <div id="emergency-heading" className="min-w-0">
-              <EmergencyAlertButton compact onTriggerAlert={handleEmergencyAlert} />
-            </div>
-          </div>
-        </div>
-      )}
     </div>
   );
 }
