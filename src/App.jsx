@@ -1,8 +1,9 @@
 import React, { useState, useEffect, useRef } from 'react';
-import { User, Users, Heart, Shield, Mic } from 'lucide-react';
+import { User, Users, Heart, Shield, Mic, Home, Pill, Bookmark, MessageCircle } from 'lucide-react';
 import { SeniorVoiceAssistant, EmergencyAlertButton, MedicationReminderCard, MemoryPeopleSection, RoutineNudgeCard } from './components/elderly/index.js';
 import { CaretakerDashboard } from './components/caretaker/index.js';
 import { formatSeniorDate, formatSeniorTime } from './utils/formatters.js';
+import { SENIOR_ROUTES, getSeniorScreenFromPath, isKnownSeniorPath } from './utils/seniorNavigation.js';
 import { subscribeToMedications, logMedicationDoseStatus, subscribeToProfile } from './services/caretakerService.js';
 import { subscribeToRoutines, subscribeToRoutineLogs, logRoutineEvent } from './services/routineService.js';
 import { evaluateRoutineNudges, NUDGE_POLL_INTERVAL_MS } from './services/routineNudgeController.js';
@@ -14,6 +15,7 @@ import { logSosTriggered, logActivityEvent, flushPendingLogs } from './services/
 
 export function App() {
   const [activeTab, setActiveTab] = useState('senior');
+  const [seniorScreen, setSeniorScreen] = useState(() => getSeniorScreenFromPath(window.location.pathname));
   const [currentTime, setCurrentTime] = useState(new Date());
   const [medications, setMedications] = useState([]);
   const [routines, setRoutines] = useState([]);
@@ -30,6 +32,29 @@ export function App() {
     const timer = setInterval(() => setCurrentTime(new Date()), 1000);
     return () => clearInterval(timer);
   }, []);
+
+  useEffect(() => {
+    if (!isKnownSeniorPath(window.location.pathname)) {
+      window.history.replaceState({ seniorScreen: 'home' }, '', SENIOR_ROUTES.home);
+      setSeniorScreen('home');
+    }
+
+    const handlePopState = () => {
+      setSeniorScreen(getSeniorScreenFromPath(window.location.pathname));
+    };
+
+    window.addEventListener('popstate', handlePopState);
+    return () => window.removeEventListener('popstate', handlePopState);
+  }, []);
+
+  const navigateSeniorScreen = (screen) => {
+    const targetScreen = SENIOR_ROUTES[screen] ? screen : 'home';
+    const targetPath = SENIOR_ROUTES[targetScreen];
+    if (window.location.pathname !== targetPath) {
+      window.history.pushState({ seniorScreen: targetScreen }, '', targetPath);
+    }
+    setSeniorScreen(targetScreen);
+  };
 
   useEffect(() => {
     checkStartupHealth().catch((err) => {
@@ -151,6 +176,144 @@ export function App() {
     }
   };
 
+  const renderVoiceSection = () => (
+    <section aria-labelledby="assistant-heading">
+      <h2 id="assistant-heading" className="text-2xl font-bold text-elderBlue-950 mb-3">
+        Voice Assistant & Companion
+      </h2>
+      <SeniorVoiceAssistant
+        ref={voiceAssistantRef}
+        onListeningChange={setIsVoiceListening}
+        onProcessingChange={setIsVoiceProcessing}
+        onInputFocusChange={setIsInputFocused}
+        onRoutineDone={() => handleRoutineDone(activeRoutineCard)}
+      />
+    </section>
+  );
+
+  const renderMedicationsSection = () => (
+    <section aria-labelledby="medications-heading" className="space-y-4">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <h2 id="medications-heading" className="text-2xl font-bold text-elderBlue-950">
+          Daily Medication Schedule
+        </h2>
+        <span className="text-base sm:text-lg font-bold text-elderBlue-700 bg-elderBlue-100 px-4 py-1.5 rounded-full">
+          Real-time Schedule
+        </span>
+      </div>
+      <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+        {medications.map((med) => (
+          <MedicationReminderCard
+            key={med.id}
+            medication={{
+              ...med,
+              id: med.id,
+              name: med.name,
+              dosage: med.dosage,
+              time:
+                med.schedule_type === 'as_needed'
+                  ? 'As needed'
+                  : Array.isArray(med.times_of_day) && med.times_of_day.length > 0
+                  ? med.times_of_day.join(', ')
+                  : med.scheduleTime,
+              taken: med.status === 'confirmed',
+            }}
+            onToggleTaken={handleToggleMedication}
+          />
+        ))}
+      </div>
+    </section>
+  );
+
+  const renderMemoriesSection = () => (
+    <section aria-labelledby="memories-heading">
+      <MemoryPeopleSection profile={profile || {}} />
+    </section>
+  );
+
+  const renderSeniorScreen = () => {
+    if (seniorScreen !== 'home') {
+      return (
+        <div className="space-y-6 sm:space-y-8">
+          <div className="flex items-center justify-start">
+            <button
+              type="button"
+              onClick={() => navigateSeniorScreen('home')}
+              className="min-h-[56px] px-5 py-3 rounded-2xl bg-elderBlue-800 hover:bg-elderBlue-900 text-warmWhite font-bold text-xl flex items-center gap-3 shadow-md transition-all focus:outline-none focus:ring-4 focus:ring-elderBlue-400"
+            >
+              <Home className="w-6 h-6 stroke-[2.5] flex-shrink-0" aria-hidden="true" />
+              <span>Home</span>
+            </button>
+          </div>
+
+          {seniorScreen === 'medicines' && (
+            <div data-testid="senior-screen-medicines">{renderMedicationsSection()}</div>
+          )}
+
+          {seniorScreen === 'family' && (
+            <div data-testid="senior-screen-family">{renderMemoriesSection()}</div>
+          )}
+
+          {seniorScreen === 'memories' && (
+            <div data-testid="senior-screen-memories">{renderMemoriesSection()}</div>
+          )}
+
+          {seniorScreen === 'talk' && (
+            <div data-testid="senior-screen-talk" className="space-y-6 sm:space-y-8">
+              {renderVoiceSection()}
+              {activeRoutineCard && (
+                <RoutineNudgeCard
+                  routine={activeRoutineCard}
+                  onDone={handleRoutineDone}
+                  onLater={handleRoutineLater}
+                />
+              )}
+            </div>
+          )}
+        </div>
+      );
+    }
+
+    const navItems = [
+      { screen: 'medicines', label: 'Medicines', Icon: Pill },
+      { screen: 'family', label: 'Family', Icon: Users },
+      { screen: 'memories', label: 'Memories', Icon: Bookmark },
+      { screen: 'talk', label: 'Talk', Icon: MessageCircle },
+    ];
+
+    return (
+      <div className="space-y-6 sm:space-y-8" data-testid="senior-screen-home">
+        <nav aria-label="Senior Screens" className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+          {navItems.map(({ screen, label, Icon }) => (
+            <button
+              key={screen}
+              type="button"
+              onClick={() => navigateSeniorScreen(screen)}
+              className="min-h-[56px] px-4 py-3 rounded-2xl bg-white hover:bg-elderBlue-50 border-3 border-elderBlue-200 text-elderBlue-950 font-bold text-lg flex items-center justify-center gap-2.5 shadow-sm transition-all focus:outline-none focus:ring-4 focus:ring-elderBlue-300"
+            >
+              <Icon className="w-6 h-6 text-elderBlue-800 stroke-[2.5] flex-shrink-0" aria-hidden="true" />
+              <span>{label}</span>
+            </button>
+          ))}
+        </nav>
+
+        {renderVoiceSection()}
+
+        {activeRoutineCard && (
+          <RoutineNudgeCard
+            routine={activeRoutineCard}
+            onDone={handleRoutineDone}
+            onLater={handleRoutineLater}
+          />
+        )}
+
+        {renderMedicationsSection()}
+
+        {renderMemoriesSection()}
+      </div>
+    );
+  };
+
   return (
     <div className="min-h-dvh-screen bg-warmWhite flex flex-col w-full max-w-full">
       <header className="bg-elderBlue-900 text-warmWhite border-b-4 border-elderBlue-950 safe-area-top py-4 sm:py-5 px-3 sm:px-8 shadow-lg">
@@ -218,64 +381,7 @@ export function App() {
 
       <main className="max-w-6xl w-full mx-auto px-3 sm:px-8 py-5 sm:py-6 flex-1 min-w-0">
         {activeTab === 'senior' ? (
-          <div className="space-y-6 sm:space-y-8">
-            <section aria-labelledby="assistant-heading">
-              <h2 id="assistant-heading" className="text-2xl font-bold text-elderBlue-950 mb-3">
-                Voice Assistant & Companion
-              </h2>
-              <SeniorVoiceAssistant
-                ref={voiceAssistantRef}
-                onListeningChange={setIsVoiceListening}
-                onProcessingChange={setIsVoiceProcessing}
-                onInputFocusChange={setIsInputFocused}
-                onRoutineDone={() => handleRoutineDone(activeRoutineCard)}
-              />
-            </section>
-
-            {activeRoutineCard && (
-              <RoutineNudgeCard
-                routine={activeRoutineCard}
-                onDone={handleRoutineDone}
-                onLater={handleRoutineLater}
-              />
-            )}
-
-            <section aria-labelledby="medications-heading" className="space-y-4">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <h2 id="medications-heading" className="text-2xl font-bold text-elderBlue-950">
-                  Daily Medication Schedule
-                </h2>
-                <span className="text-base sm:text-lg font-bold text-elderBlue-700 bg-elderBlue-100 px-4 py-1.5 rounded-full">
-                  Real-time Schedule
-                </span>
-              </div>
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                {medications.map((med) => (
-                  <MedicationReminderCard
-                    key={med.id}
-                    medication={{
-                      ...med,
-                      id: med.id,
-                      name: med.name,
-                      dosage: med.dosage,
-                      time:
-                        med.schedule_type === 'as_needed'
-                          ? 'As needed'
-                          : Array.isArray(med.times_of_day) && med.times_of_day.length > 0
-                          ? med.times_of_day.join(', ')
-                          : med.scheduleTime,
-                      taken: med.status === 'confirmed',
-                    }}
-                    onToggleTaken={handleToggleMedication}
-                  />
-                ))}
-              </div>
-            </section>
-
-            <section aria-labelledby="memories-heading">
-              <MemoryPeopleSection profile={profile || {}} />
-            </section>
-          </div>
+          renderSeniorScreen()
         ) : (
           <section aria-labelledby="caretaker-heading">
             <h2 id="caretaker-heading" className="sr-only">Caretaker Dashboard</h2>
@@ -305,7 +411,13 @@ export function App() {
           <div className="max-w-6xl mx-auto grid grid-cols-2 gap-2.5 sm:gap-4">
             <button
               type="button"
-              onClick={() => voiceAssistantRef.current?.toggleListening()}
+              onClick={() => {
+                if (voiceAssistantRef.current) {
+                  voiceAssistantRef.current.toggleListening();
+                } else {
+                  navigateSeniorScreen('talk');
+                }
+              }}
               aria-label={isVoiceListening ? 'Stop listening' : 'Tap to speak with assistant'}
               className={`min-h-[60px] w-full min-w-0 px-3 sm:px-5 py-3 rounded-2xl font-bold text-lg sm:text-xl flex items-center justify-center gap-2 shadow-lg transition-all focus:outline-none focus:ring-4 ${
                 isVoiceListening
