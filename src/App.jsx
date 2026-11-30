@@ -9,6 +9,7 @@ import { evaluateRoutineNudges, NUDGE_POLL_INTERVAL_MS } from './services/routin
 import { speak, isSpeechSynthesisSupported } from './services/speechService.js';
 import { sendEmergencyEmailAlert } from './services/email.js';
 import { checkStartupHealth } from './services/geminiService.js';
+import { clearStaleRepeatAnswersMigration } from './services/repeatAskService.js';
 import { logSosTriggered, logActivityEvent, flushPendingLogs } from './services/loggingService.js';
 
 export function App() {
@@ -33,6 +34,9 @@ export function App() {
   useEffect(() => {
     checkStartupHealth().catch((err) => {
       console.error('[App] Startup health check failed unexpectedly:', err);
+    });
+    clearStaleRepeatAnswersMigration().catch((err) => {
+      console.warn('[App] Stale repeat answers migration failed:', err);
     });
     flushPendingLogs()
       .catch((err) => console.error('[App] Pending log flush failed:', err))

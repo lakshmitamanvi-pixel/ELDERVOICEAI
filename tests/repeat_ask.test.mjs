@@ -7,6 +7,8 @@ const T_BASE = new Date('2026-11-27T04:30:00.000Z');
 // normalizeIntentKey checks
 {
   assert.equal(normalizeIntentKey({ intent: 'time_date' }), 'ask_time');
+  assert.equal(normalizeIntentKey({ intent: 'time_date', isDateOnly: true }), 'ask_date');
+  assert.equal(normalizeIntentKey({ intent: 'routine_today' }), 'ask_today_tasks');
   assert.equal(normalizeIntentKey({ intent: 'medication' }), 'ask_meds');
   assert.equal(
     normalizeIntentKey({ intent: 'medication_factual', actionTrigger: { type: 'NONE', targetId: 'med-1' } }),
@@ -17,6 +19,11 @@ const T_BASE = new Date('2026-11-27T04:30:00.000Z');
     'ask_person:fm-1'
   );
   assert.equal(normalizeIntentKey({ intent: 'ask_person:fm-2' }), 'ask_person:fm-2');
+  assert.equal(normalizeIntentKey({ intent: 'ask_fact:pf-1' }), 'chat:other');
+  assert.equal(
+    normalizeIntentKey({ intent: 'assistant_response', retrievedFactIds: ['chunk-person-fm-fm-1'] }),
+    'chat:other'
+  );
   assert.equal(normalizeIntentKey({ intent: 'assistant_response', reply: 'secret raw text' }), 'chat:other');
   assert.equal(normalizeIntentKey({ intent: 'unknown' }), 'chat:other');
   assert.equal(normalizeIntentKey({ intent: 'greeting' }), 'chat:other');

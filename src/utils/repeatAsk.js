@@ -10,25 +10,34 @@ export const WARM_PHRASES = [
 
 const INTENT_KEY_MAP = {
   time_date: 'ask_time',
-  emergency: 'ask_emergency',
+  date: 'ask_date',
   medication: 'ask_meds',
   medication_factual: 'ask_meds',
   memory_vault: 'ask_person',
-  appointment: 'ask_appointment',
-  call_family: 'ask_call_family',
-  symptom: 'ask_symptom',
+  routine_today: 'ask_today_tasks',
 };
 
 const INTENT_LABELS = {
   ask_time: 'time of day',
+  ask_date: 'date',
   ask_meds: 'medicines',
   ask_person: 'family member',
-  ask_appointment: 'appointments',
-  ask_emergency: 'emergency help',
-  ask_call_family: 'calling family',
-  ask_symptom: 'how they are feeling',
-  ask_fact: 'personal details',
+  ask_today_tasks: "today's tasks",
 };
+
+function isAllowedFastPathKey(key) {
+  if (!key || typeof key !== 'string') return false;
+  if (key === 'ask_time' || key === 'ask_date' || key === 'ask_today_tasks') {
+    return true;
+  }
+  if (key === 'ask_meds' || key.startsWith('ask_meds:')) {
+    return key.length > 'ask_meds:'.length || key === 'ask_meds';
+  }
+  if (key === 'ask_person' || key.startsWith('ask_person:')) {
+    return key.length > 'ask_person:'.length || key === 'ask_person';
+  }
+  return false;
+}
 
 /**
  * Format a UTC Date (or ISO string / epoch ms) into YYYY-MM-DD in the given IANA timezone.
@@ -61,27 +70,30 @@ export function normalizeIntentKey(routeResult) {
     return UNKNOWN_INTENT_KEY;
   }
 
+  if (typeof routeResult.intentKey === 'string') {
+    const explicitKey = routeResult.intentKey.trim();
+    if (isAllowedFastPathKey(explicitKey)) {
+      return explicitKey;
+    }
+  }
+
   const rawIntent = typeof routeResult.intent === 'string' ? routeResult.intent.trim() : '';
   if (!rawIntent) {
     return UNKNOWN_INTENT_KEY;
   }
 
-  // Already normalized (e.g. "ask_time", "ask_meds", "ask_person:fm-1")
+  // Already normalized fast-path key (e.g. "ask_time", "ask_date", "ask_meds", "ask_person:fm-1")
   if (rawIntent.startsWith('ask_')) {
-    return rawIntent;
-  }
-
-  // RAG-backed assistant response with retrieved fact IDs
-  if (rawIntent === 'assistant_response' && Array.isArray(routeResult.retrievedFactIds) && routeResult.retrievedFactIds.length > 0) {
-    const topFactId = String(routeResult.retrievedFactIds[0]).trim();
-    if (topFactId.startsWith('fm-')) return `ask_person:${topFactId}`;
-    if (topFactId.startsWith('med-')) return `ask_meds:${topFactId}`;
-    if (topFactId) return `ask_fact:${topFactId}`;
+    return isAllowedFastPathKey(rawIntent) ? rawIntent : UNKNOWN_INTENT_KEY;
   }
 
   const mappedBase = INTENT_KEY_MAP[rawIntent];
   if (!mappedBase) {
     return UNKNOWN_INTENT_KEY;
+  }
+
+  if (rawIntent === 'time_date' && routeResult.isDateOnly) {
+    return 'ask_date';
   }
 
   const entityId =
@@ -90,7 +102,7 @@ export function normalizeIntentKey(routeResult) {
     routeResult.actionTrigger?.targetId ||
     null;
 
-  if (entityId && (mappedBase === 'ask_person' || mappedBase === 'ask_meds' || mappedBase === 'ask_call_family')) {
+  if (entityId && (mappedBase === 'ask_person' || mappedBase === 'ask_meds')) {
     return `${mappedBase}:${String(entityId).trim()}`;
   }
 
