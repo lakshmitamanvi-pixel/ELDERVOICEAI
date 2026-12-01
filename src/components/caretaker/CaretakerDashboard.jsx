@@ -10,12 +10,14 @@ import {
   AlertCircle,
   CheckCircle2,
   ExternalLink,
+  FileText,
 } from 'lucide-react';
 import PinAuthWrapper from './PinAuthWrapper.jsx';
 import AdherenceTracker from './AdherenceTracker.jsx';
 import MedicationScheduleManager from './MedicationScheduleManager.jsx';
 import AppointmentManager from './AppointmentManager.jsx';
 import MemoryVaultManager from './MemoryVaultManager.jsx';
+import DoctorBriefPanel from './DoctorBriefPanel.jsx';
 import {
   subscribeToProfile,
   saveProfileData,
@@ -185,7 +187,7 @@ export const CaretakerDashboard = ({ onProfileUpdated }) => {
     <PinAuthWrapper>
       {({ onSignOut }) => (
         <div className="space-y-6">
-          <div className="bg-white border-3 border-elderBlue-100 rounded-3xl p-4 sm:p-6 shadow-sm flex flex-col md:flex-row md:items-center justify-between gap-4 min-w-0">
+          <div className="no-print bg-white border-3 border-elderBlue-100 rounded-3xl p-4 sm:p-6 shadow-sm flex flex-col md:flex-row md:items-center justify-between gap-4 min-w-0">
             <div className="min-w-0">
               <div className="flex flex-wrap items-center gap-2 sm:gap-3">
                 <span className="text-sm sm:text-base font-bold text-elderBlue-600 uppercase tracking-wider">
@@ -255,7 +257,7 @@ export const CaretakerDashboard = ({ onProfileUpdated }) => {
               <div
                 role="region"
                 aria-label="Medicine Restock Reminders"
-                className="bg-amber-50 border-3 border-amber-300 rounded-3xl p-4 sm:p-5 shadow-sm space-y-3"
+                className="no-print bg-amber-50 border-3 border-amber-300 rounded-3xl p-4 sm:p-5 shadow-sm space-y-3"
               >
                 <div className="flex items-center justify-between gap-2">
                   <h3 className="text-lg sm:text-xl font-extrabold text-amber-950 flex items-center gap-2">
@@ -300,7 +302,7 @@ export const CaretakerDashboard = ({ onProfileUpdated }) => {
 
           <section
             aria-labelledby="restock-medicines-heading"
-            className="bg-white border-3 border-elderBlue-100 rounded-3xl p-4 sm:p-6 shadow-sm space-y-3 min-w-0"
+            className="no-print bg-white border-3 border-elderBlue-100 rounded-3xl p-4 sm:p-6 shadow-sm space-y-3 min-w-0"
           >
             <div>
               <h3 id="restock-medicines-heading" className="text-lg sm:text-xl font-extrabold text-elderBlue-950">
@@ -333,7 +335,7 @@ export const CaretakerDashboard = ({ onProfileUpdated }) => {
 
           <nav
             aria-label="Caretaker Sections"
-            className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2 sm:gap-3 bg-warmWhite-paper p-2 rounded-3xl border-3 border-elderBlue-200"
+            className="no-print grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-2 sm:gap-3 bg-warmWhite-paper p-2 rounded-3xl border-3 border-elderBlue-200"
           >
             <button
               type="button"
@@ -386,6 +388,19 @@ export const CaretakerDashboard = ({ onProfileUpdated }) => {
               <Brain className="w-5 h-5 sm:w-6 sm:h-6 stroke-[2.5] flex-shrink-0" aria-hidden="true" />
               <span>Manage Memories</span>
             </button>
+
+            <button
+              type="button"
+              onClick={() => setActiveTab('brief')}
+              className={`min-h-[56px] min-w-0 px-3 sm:px-4 py-2.5 sm:py-3 rounded-2xl font-bold text-base sm:text-xl flex items-center justify-center gap-2 transition-all focus:outline-none focus:ring-4 ${
+                activeTab === 'brief'
+                  ? 'bg-elderBlue-800 text-warmWhite shadow-md focus:ring-elderBlue-400'
+                  : 'text-elderBlue-900 hover:bg-elderBlue-100 focus:ring-elderBlue-300'
+              }`}
+            >
+              <FileText className="w-5 h-5 sm:w-6 sm:h-6 stroke-[2.5] flex-shrink-0" aria-hidden="true" />
+              <span>Doctor Brief</span>
+            </button>
           </nav>
 
           {isLoading ? (
@@ -430,6 +445,13 @@ export const CaretakerDashboard = ({ onProfileUpdated }) => {
                 <MemoryVaultManager
                   profile={profile || {}}
                   onSaveProfile={handleSaveProfile}
+                />
+              )}
+
+              {activeTab === 'brief' && (
+                <DoctorBriefPanel
+                  medications={medications}
+                  profile={profile}
                 />
               )}
             </main>
