@@ -14,6 +14,7 @@ import {
   ShieldCheck,
   AlertCircle,
 } from 'lucide-react';
+import { MemoryPhotoManager } from './MemoryPhotoManager.jsx';
 
 export const MemoryVaultManager = ({ profile = {}, onSaveProfile }) => {
   const [formData, setFormData] = useState({
@@ -540,6 +541,12 @@ export const MemoryVaultManager = ({ profile = {}, onSaveProfile }) => {
               </button>
             </div>
           </div>
+
+          {/* Manage Memory Photos */}
+          <MemoryPhotoManager
+            familyMembers={formData.memoryVault.familyMembers || []}
+            personalFacts={formData.memoryVault.personalFacts || []}
+          />
         </div>
       )}
 
