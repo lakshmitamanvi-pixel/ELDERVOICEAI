@@ -498,3 +498,89 @@ export function buildBrief(data = {}, { endDateIST, days = 30 } = {}) {
     flags,
   };
 }
+
+export const MAX_SUGGESTED_QUESTIONS = 5;
+export const NO_CONCERNS_FALLBACK = 'No data-driven concerns. Add your own questions below.';
+
+/**
+ * Pure, rule-based generator of doctor visit questions from a brief object.
+ * Returns at most 5 neutral questions (never advice or diagnostic language).
+ *
+ * @param {object} brief
+ * @returns {string[]}
+ */
+export function suggestQuestions(brief = {}) {
+  const questions = [];
+  const flags = Array.isArray(brief.flags) ? brief.flags : [];
+
+  // 1. Time-of-day slot drop flag (e.g., "Evening doses confirmed 60% vs 90% overall")
+  const slotFlagRegex = /^(Morning|Afternoon|Evening|Night) doses confirmed (\d+)% vs \d+% overall$/;
+  let matchedSlotFromFlags = false;
+  for (const flag of flags) {
+    const match = typeof flag === 'string' ? flag.match(slotFlagRegex) : null;
+    if (match) {
+      matchedSlotFromFlags = true;
+      questions.push(
+        `${match[1]} doses are confirmed less often (${match[2]}%). Can the schedule be simplified?`
+      );
+    }
+  }
+  if (!matchedSlotFromFlags && brief.adherence?.by_time_of_day && brief.adherence?.overall_pct != null) {
+    for (const slotKey of TIME_SLOTS) {
+      const slot = brief.adherence.by_time_of_day[slotKey];
+      if (
+        slot &&
+        slot.scheduled >= SLOT_MIN_SCHEDULED &&
+        slot.pct != null &&
+        brief.adherence.overall_pct - slot.pct >= SLOT_DROP_THRESHOLD_PTS
+      ) {
+        const title = slotKey.charAt(0).toUpperCase() + slotKey.slice(1);
+        questions.push(
+          `${title} doses are confirmed less often (${slot.pct}%). Can the schedule be simplified?`
+        );
+      }
+    }
+  }
+
+  // 2. >= 3 doses missed in the last 7 days
+  const missedFlagRegex = /^(\d+) doses missed in the last 7 days$/;
+  for (const flag of flags) {
+    const match = typeof flag === 'string' ? flag.match(missedFlagRegex) : null;
+    if (match && Number(match[1]) >= RECENT_MISSED_THRESHOLD) {
+      questions.push(
+        `${match[1]} doses were missed this week. Is there a reason to review the regimen?`
+      );
+      break;
+    }
+  }
+
+  // 3. Low stock on multiple meds (>= 2)
+  if (Array.isArray(brief.stock?.low) && brief.stock.low.length >= 2) {
+    questions.push('Can refills be aligned or a longer supply prescribed?');
+  }
+
+  // 4. SOS count >= 1
+  const sosCount = Number(brief.sos?.count) || 0;
+  if (sosCount >= 1) {
+    questions.push(
+      `SOS was triggered ${sosCount} time(s). Should anything change in the care plan?`
+    );
+  }
+
+  // 5. Repeat-ask patterns
+  const repeatFlags = Array.isArray(brief.patterns?.repeat_flags) ? brief.patterns.repeat_flags : [];
+  if (repeatFlags.length > 0) {
+    const maxDays = Math.max(...repeatFlags.map((f) => Number(f?.days_flagged) || 0));
+    if (maxDays > 0) {
+      questions.push(
+        `The same questions were repeated on ${maxDays} days. Is this worth discussing?`
+      );
+    }
+  }
+
+  if (questions.length === 0) {
+    return [NO_CONCERNS_FALLBACK];
+  }
+
+  return questions.slice(0, MAX_SUGGESTED_QUESTIONS);
+}
