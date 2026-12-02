@@ -1,5 +1,7 @@
 # ELDERVOICE AI
 
+Web frontend built using Antigravity.
+
 > **ElderVoice AI is an accessible, multilingual voice-first healthcare companion designed specifically for seniors and elderly individuals.**  
 > **It empowers independent living through instant voice assistance, sentence-pipelined speech synthesis, emergency SOS routing, and a dedicated caregiver dashboard.**
 
@@ -11,7 +13,7 @@
 ---
 
 > [!WARNING]
-> ### ⚠️ Safety Disclaimer: Not a Diagnostic Tool
+> ### Safety Disclaimer: Not a Diagnostic Tool
 > **ElderVoice AI is NOT a diagnostic tool and is NOT a certified medical device.**  
 > It does not diagnose diseases, recommend drug dosages, prescribe treatments, or replace certified healthcare providers. All medical and health-related guidance provided by the assistant is strictly supportive, reminding seniors to consult their primary care physician. In any acute medical crisis, dial emergency services (e.g., 911 / 112 / 108) immediately.
 
@@ -55,81 +57,42 @@
 
 ---
 
-## Setup Steps
+## How to Run
 
-### 1. Prerequisites
-- **Node.js**: `v18.0.0` or later
-- **npm**: `v9.0.0` or later
-- **Google Gemini API Key**: Obtainable from [Google AI Studio](https://aistudio.google.com/)
+1. **Prerequisites**:
+   - Node.js (TODO: specify required Node.js version; not defined in `package.json`)
+   - npm (TODO: specify required npm version; not defined in `package.json`)
+   - Google Gemini API key
 
-### 2. Clone the Repository
-```bash
-git clone https://github.com/lakshmitamanvi-pixel/ELDERVOICEAI.git
-cd ELDERVOICEAI
-```
+2. **Install dependencies**:
+   ```bash
+   npm install
+   ```
 
-### 3. Install Dependencies
-```bash
-npm install
-```
+3. **Configure environment variables**:
+   Copy `.env.example` to `.env` and populate the required values:
+   ```bash
+   cp .env.example .env
+   ```
+   Environment variable names used by the application:
+   - **Google Gemini AI**: `VITE_GEMINI_API_KEY`, `GEMINI_API_KEY` (Node fallback), `PRIMARY_MODEL`, `FALLBACK_MODEL`, `VITE_GEMINI_MODEL`, `VITE_GEMINI_PRIMARY_MODEL`, `VITE_GEMINI_FALLBACK_MODEL`, `VITE_PRIMARY_TIMEOUT_MS`, `VITE_HEDGE_DELAY_MS`, `VITE_FALLBACK_TIMEOUT_MS`, `VITE_FILLER_TIMEOUT_MS`, `VITE_MAX_OUTPUT_TOKENS`
+   - **Firebase (optional, falls back to local storage if omitted)**: `VITE_FIREBASE_API_KEY`, `VITE_FIREBASE_AUTH_DOMAIN`, `VITE_FIREBASE_PROJECT_ID`, `VITE_FIREBASE_STORAGE_BUCKET`, `VITE_FIREBASE_MESSAGING_SENDER_ID`, `VITE_FIREBASE_APP_ID`, `VITE_FIREBASE_MEASUREMENT_ID`
+   - **EmailJS (optional, simulated in console if omitted)**: `VITE_EMAILJS_SERVICE_ID`, `VITE_EMAILJS_TEMPLATE_ID`, `VITE_EMAILJS_PUBLIC_KEY`
 
-### 4. Configure Environment Variables
-Copy the `.env.example` file to create your local `.env`:
-```bash
-cp .env.example .env
-```
+4. **Start the development server**:
+   ```bash
+   npm run dev
+   ```
+   Open `http://localhost:3000` in your browser (configured in `vite.config.js`).
 
-Add your Gemini API credentials to `.env`.
+5. **Expected result on first run**:
+   The page loads with the title `ElderVoice AI - Senior Companion & Care Ecosystem` and opens the **Senior View** tab by default, displaying the **Voice Assistant & Companion**, **Daily Medication Schedule**, family/people memory section, and a bottom action bar with **Tap to Speak** and Emergency Alert controls, plus a **Caregiver View** tab.
 
-### 5. Run Command
-Start the local development server:
-```bash
-npm run dev
-```
-Navigate to `http://localhost:3000` in your browser.
-
-To run verification benchmarks and unit tests:
-```bash
-node tests/latency_verification.mjs
-node tests/simulate_latency.mjs
-```
-
-To build for production:
-```bash
-npm run build
-npm run preview
-```
-
----
-
-## Environment Variables Needed
-
-The application relies on the following environment variable names (values must be placed in `.env` and kept private):
-
-### AI Engine (Google Gemini)
-- `VITE_GEMINI_API_KEY`
-- `VITE_GEMINI_MODEL`
-- `VITE_GEMINI_PRIMARY_MODEL`
-- `VITE_GEMINI_FALLBACK_MODEL`
-- `VITE_PRIMARY_TIMEOUT_MS`
-- `VITE_HEDGE_DELAY_MS`
-- `VITE_FALLBACK_TIMEOUT_MS`
-- `VITE_FILLER_TIMEOUT_MS`
-- `VITE_MAX_OUTPUT_TOKENS`
-
-### Firebase (Optional - falls back to local storage if omitted)
-- `VITE_FIREBASE_API_KEY`
-- `VITE_FIREBASE_AUTH_DOMAIN`
-- `VITE_FIREBASE_PROJECT_ID`
-- `VITE_FIREBASE_STORAGE_BUCKET`
-- `VITE_FIREBASE_MESSAGING_SENDER_ID`
-- `VITE_FIREBASE_APP_ID`
-- `VITE_FIREBASE_MEASUREMENT_ID`
-
-### Caregiver Alert Notifications (Optional - simulated in console if omitted)
-- `VITE_EMAILJS_SERVICE_ID`
-- `VITE_EMAILJS_TEMPLATE_ID`
-- `VITE_EMAILJS_PUBLIC_KEY`
+6. **Optional production build and preview**:
+   ```bash
+   npm run build
+   npm run preview
+   ```
 
 ---
 
@@ -168,7 +131,7 @@ Evaluation across 30 comprehensive grounding test questions (10 people facts, 8 
 | **Accuracy (%)** | **73.3%** (22/30) | **96.7%** (29/30) | Full dump retained broader context at the cost of latency |
 | **Hallucination (%)** | **13.3%** (4/30) | **0.0%** (0/30) | Fast-path regex over-matching vs strict factual retrieval |
 | **Wrong Refusal (%)** | **13.3%** (4/30) | **0.0%** (0/30) | Strict safety prompt triggered when facts fell out of top-4 |
-| **Average Latency** | **1358 ms** | **4374 ms** | **3016 ms faster (3.2x speedup) ⚡** |
+| **Average Latency** | **1358 ms** | **4374 ms** | **3016 ms faster (3.2x speedup)** |
 
 ### Command to Re-run Benchmark
 To execute the automated grounding evaluation suite against both pipelines and update `results.md` and `results.csv`:
