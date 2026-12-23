@@ -12,10 +12,44 @@
  * ============================================================================
  */
 
-import { GoogleGenAI } from '@google/genai';
-
 const getFs = () => (typeof process !== 'undefined' && typeof process.getBuiltinModule === 'function' ? process.getBuiltinModule('fs') : null);
 const getPath = () => (typeof process !== 'undefined' && typeof process.getBuiltinModule === 'function' ? process.getBuiltinModule('path') : null);
+
+function getGeminiProxyEndpoint() {
+  if (typeof window !== 'undefined') {
+    return '/api/gemini';
+  }
+  if (typeof process !== 'undefined' && process?.env?.GEMINI_PROXY_URL) {
+    return String(process.env.GEMINI_PROXY_URL).trim();
+  }
+  return 'http://localhost:3000/api/gemini';
+}
+
+function createGeminiProxyClient() {
+  return {
+    models: {
+      async list() {
+        const res = await fetch(getGeminiProxyEndpoint(), {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ action: 'listModels' }),
+        });
+        if (!res.ok) throw new Error(`Proxy listModels failed (${res.status})`);
+        const data = await res.json();
+        return Array.isArray(data?.models) ? data.models : [];
+      },
+      async embedContent({ model, contents, config }) {
+        const res = await fetch(getGeminiProxyEndpoint(), {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ action: 'embedContent', model, contents, config }),
+        });
+        if (!res.ok) throw new Error(`Proxy embedContent failed (${res.status})`);
+        return res.json();
+      },
+    },
+  };
+}
 
 /**
  * ----------------------------------------------------------------------------
@@ -24,7 +58,7 @@ const getPath = () => (typeof process !== 'undefined' && typeof process.getBuilt
  */
 export function loadEnvironment() {
   if (typeof process === 'undefined' || !process.env) return;
-  if (process.env.VITE_GEMINI_API_KEY || process.env.GEMINI_API_KEY) return;
+  if (process.env.GEMINI_API_KEY) return;
 
   try {
     const p = getPath();
@@ -51,14 +85,6 @@ export function loadEnvironment() {
 }
 
 export function getApiKey() {
-  loadEnvironment();
-  if (typeof process !== 'undefined' && process.env) {
-    if (process.env.GEMINI_API_KEY) return process.env.GEMINI_API_KEY;
-    if (process.env.VITE_GEMINI_API_KEY) return process.env.VITE_GEMINI_API_KEY;
-  }
-  if (typeof import.meta !== 'undefined' && import.meta?.env) {
-    if (import.meta.env.VITE_GEMINI_API_KEY) return import.meta.env.VITE_GEMINI_API_KEY;
-  }
   return '';
 }
 
@@ -415,8 +441,8 @@ export function computeKeywordOverlapScore(chunk, query) {
 export class MemoryRetriever {
   constructor(options = {}) {
     this.cachePath = getCachePath(options.cachePath);
-    this.apiKey = options.apiKey || getApiKey();
-    this.ai = options.ai || (this.apiKey ? new GoogleGenAI({ apiKey: this.apiKey }) : null);
+    this.apiKey = '';
+    this.ai = options.ai || createGeminiProxyClient();
     this.model =
       options.model ||
       (typeof process !== 'undefined' && (process.env?.GEMINI_EMBEDDING_MODEL || process.env?.VITE_GEMINI_EMBEDDING_MODEL)) ||

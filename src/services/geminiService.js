@@ -1,4 +1,8 @@
-import { GoogleGenAI, Type } from '@google/genai';
+const Type = {
+  OBJECT: 'OBJECT',
+  STRING: 'STRING',
+  BOOLEAN: 'BOOLEAN',
+};
 import { SentenceBoundarySplitter } from './speechService.js';
 import { retrieve } from './memory_retriever.js';
 import { processRepeatAsk } from './repeatAskService.js';
@@ -35,13 +39,22 @@ const loadNodeEnvSync = () => {
 };
 loadNodeEnvSync();
 
+const STATIC_VITE_ENV = {
+  VITE_GEMINI_MODEL: typeof import.meta !== 'undefined' ? import.meta.env?.VITE_GEMINI_MODEL : undefined,
+  VITE_GEMINI_PRIMARY_MODEL: typeof import.meta !== 'undefined' ? import.meta.env?.VITE_GEMINI_PRIMARY_MODEL : undefined,
+  VITE_GEMINI_FALLBACK_MODEL: typeof import.meta !== 'undefined' ? import.meta.env?.VITE_GEMINI_FALLBACK_MODEL : undefined,
+  VITE_PRIMARY_TIMEOUT_MS: typeof import.meta !== 'undefined' ? import.meta.env?.VITE_PRIMARY_TIMEOUT_MS : undefined,
+  VITE_HEDGE_DELAY_MS: typeof import.meta !== 'undefined' ? import.meta.env?.VITE_HEDGE_DELAY_MS : undefined,
+  VITE_FALLBACK_TIMEOUT_MS: typeof import.meta !== 'undefined' ? import.meta.env?.VITE_FALLBACK_TIMEOUT_MS : undefined,
+  VITE_FILLER_TIMEOUT_MS: typeof import.meta !== 'undefined' ? import.meta.env?.VITE_FILLER_TIMEOUT_MS : undefined,
+  VITE_MAX_OUTPUT_TOKENS: typeof import.meta !== 'undefined' ? import.meta.env?.VITE_MAX_OUTPUT_TOKENS : undefined,
+};
+
 const readEnvVar = (keys) => {
   for (const key of keys) {
-    try {
-      if (typeof import.meta !== 'undefined' && import.meta?.env?.[key]) {
-        return String(import.meta.env[key]).trim();
-      }
-    } catch (_) {}
+    if (STATIC_VITE_ENV[key]) {
+      return String(STATIC_VITE_ENV[key]).trim();
+    }
     if (typeof process !== 'undefined' && process?.env?.[key]) {
       return String(process.env[key]).trim();
     }
@@ -70,38 +83,132 @@ export const MAX_OUTPUT_TOKENS = Math.max(1024, Number(readEnvVar(['VITE_MAX_OUT
 
 /**
  * ----------------------------------------------------------------------------
- * 10. SINGLE PERSISTENT HTTP CLIENT INSTANCE (Connection Reuse)
+ * 10. SINGLE PERSISTENT HTTP PROXY CLIENT (Calls /api/gemini; no client API key)
  * ----------------------------------------------------------------------------
  */
-const getApiKey = () => {
-  try {
-    if (typeof import.meta !== 'undefined' && import.meta?.env?.VITE_GEMINI_API_KEY) {
-      return import.meta.env.VITE_GEMINI_API_KEY;
-    }
-  } catch (_) {}
-
-  if (typeof process !== 'undefined' && process?.env) {
-    return process.env.VITE_GEMINI_API_KEY || process.env.GEMINI_API_KEY || '';
+const getGeminiEndpoint = () => {
+  if (typeof window !== 'undefined') {
+    return '/api/gemini';
   }
-  return '';
+  if (typeof process !== 'undefined' && process?.env?.GEMINI_PROXY_URL) {
+    return String(process.env.GEMINI_PROXY_URL).trim();
+  }
+  return 'http://localhost:3000/api/gemini';
+};
+
+const createProxyError = (status, message) => {
+  const err = new Error(message || `Gemini proxy error (${status})`);
+  err.status = status;
+  err.statusCode = status;
+  return err;
 };
 
 let persistentAiClient = null;
 
 export const getPersistentClient = () => {
   if (persistentAiClient) return persistentAiClient;
-  const currentKey = getApiKey();
-  if (!currentKey) {
-    console.warn('[geminiService] VITE_GEMINI_API_KEY is not defined.');
-    return null;
-  }
-  try {
-    persistentAiClient = new GoogleGenAI({ apiKey: currentKey });
-    return persistentAiClient;
-  } catch (err) {
-    console.error('[geminiService] Failed to initialize persistent GoogleGenAI client:', err);
-    return null;
-  }
+
+  persistentAiClient = {
+    models: {
+      async list() {
+        const response = await fetch(getGeminiEndpoint(), {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ action: 'listModels' }),
+        });
+        if (!response.ok) {
+          const errData = await response.json().catch(() => ({}));
+          throw createProxyError(response.status, errData?.error || response.statusText);
+        }
+        const data = await response.json();
+        return Array.isArray(data?.models) ? data.models : [];
+      },
+
+      async generateContent({ model, contents, config = {} }) {
+        const { abortSignal, ...restConfig } = config || {};
+        const response = await fetch(getGeminiEndpoint(), {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          signal: abortSignal,
+          body: JSON.stringify({
+            action: 'generateContent',
+            model,
+            contents,
+            config: restConfig,
+          }),
+        });
+        if (!response.ok) {
+          const errData = await response.json().catch(() => ({}));
+          throw createProxyError(response.status, errData?.error || response.statusText);
+        }
+        return response.json();
+      },
+
+      async generateContentStream({ model, contents, config = {} }) {
+        const { abortSignal, ...restConfig } = config || {};
+        const response = await fetch(getGeminiEndpoint(), {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          signal: abortSignal,
+          body: JSON.stringify({
+            action: 'generateContentStream',
+            model,
+            contents,
+            config: restConfig,
+          }),
+        });
+
+        if (!response.ok) {
+          const errData = await response.json().catch(() => ({}));
+          throw createProxyError(response.status, errData?.error || response.statusText);
+        }
+
+        if (!response.body || typeof response.body.getReader !== 'function') {
+          const payload = await response.json();
+          return (async function* () {
+            yield payload;
+          })();
+        }
+
+        const reader = response.body.getReader();
+        const decoder = new TextDecoder();
+
+        return (async function* () {
+          let buffer = '';
+          try {
+            while (true) {
+              const { value, done } = await reader.read();
+              if (done) break;
+              buffer += decoder.decode(value, { stream: true });
+              const lines = buffer.split('\n');
+              buffer = lines.pop() ?? '';
+              for (const line of lines) {
+                const trimmed = line.trim();
+                if (!trimmed) continue;
+                const parsed = JSON.parse(trimmed);
+                if (parsed?.error) {
+                  throw createProxyError(parsed.error.status || 500, parsed.error.message);
+                }
+                yield parsed;
+              }
+            }
+            const trailing = buffer.trim();
+            if (trailing) {
+              const parsed = JSON.parse(trailing);
+              if (parsed?.error) {
+                throw createProxyError(parsed.error.status || 500, parsed.error.message);
+              }
+              yield parsed;
+            }
+          } finally {
+            reader.releaseLock();
+          }
+        })();
+      },
+    },
+  };
+
+  return persistentAiClient;
 };
 
 export const getClient = getPersistentClient;
@@ -142,7 +249,7 @@ export async function checkStartupHealth() {
   modelsUnavailable = false;
 
   if (!client) {
-    const errorMsg = 'Client initialization failed: VITE_GEMINI_API_KEY is not defined or invalid.';
+    const errorMsg = 'Client initialization failed: Gemini proxy client unavailable.';
     console.error(`[Gemini StartupValidation] ERROR - ${errorMsg} Using canned reply fallback.`);
     modelsUnavailable = true;
     activePrimaryModel = '';
@@ -877,11 +984,6 @@ function logGeminiCall({ modelUsed, fallbackTriggered, errorType, statusCode, fa
 
 function getInjectedFailure(role) {
   const key = role === 'primary' ? 'FORCE_PRIMARY_FAIL' : 'FORCE_FALLBACK_FAIL';
-  try {
-    if (typeof import.meta !== 'undefined' && import.meta?.env?.[key]) {
-      return String(import.meta.env[key]).trim().toLowerCase();
-    }
-  } catch (_) {}
   if (typeof process !== 'undefined' && process?.env?.[key]) {
     return String(process.env[key]).trim().toLowerCase();
   }

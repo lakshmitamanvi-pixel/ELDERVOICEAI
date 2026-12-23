@@ -1,45 +1,125 @@
 rules_version = '2';
 service cloud.firestore {
   match /databases/{database}/documents {
-    // Existing app collections
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isSenior(seniorUid) {
+      return isSignedIn() && seniorUid is string && request.auth.uid == seniorUid;
+    }
+
+    function isCaregiverFor(seniorUid) {
+      return isSignedIn()
+        && seniorUid is string
+        && (
+          (request.auth.token.role == 'caregiver' && request.auth.token.senior_uid == seniorUid)
+          || (
+            exists(/databases/$(database)/documents/caregivers/$(request.auth.uid))
+            && get(/databases/$(database)/documents/caregivers/$(request.auth.uid)).data.role == 'caregiver'
+            && get(/databases/$(database)/documents/caregivers/$(request.auth.uid)).data.senior_uid == seniorUid
+          )
+        );
+    }
+
+    function isLinkedUser(seniorUid) {
+      return isSenior(seniorUid) || isCaregiverFor(seniorUid);
+    }
+
+    // Caregiver role/linkage documents: readable only by self, writable only via Admin SDK
+    match /caregivers/{uid} {
+      allow read: if isSignedIn() && request.auth.uid == uid;
+      allow write: if false;
+    }
+
+    // Senior profiles: readable/writable only by linked senior or linked caregivers
     match /profiles/{profileId} {
-      allow read, write: if true;
+      allow read, delete: if isLinkedUser(resource.data.senior_uid) || isLinkedUser(profileId);
+      allow create: if isLinkedUser(request.resource.data.senior_uid) || isLinkedUser(profileId);
+      allow update: if (isLinkedUser(resource.data.senior_uid) || isLinkedUser(profileId))
+        && (isLinkedUser(request.resource.data.senior_uid) || isLinkedUser(profileId));
     }
 
+    // Medications: readable/writable only by linked senior or linked caregivers
     match /medications/{medId} {
-      allow read, write: if true;
+      allow read, delete: if isLinkedUser(resource.data.senior_uid);
+      allow create: if isLinkedUser(request.resource.data.senior_uid);
+      allow update: if isLinkedUser(resource.data.senior_uid)
+        && isLinkedUser(request.resource.data.senior_uid);
     }
 
+    // Appointments: readable/writable only by linked senior or linked caregivers
     match /appointments/{aptId} {
-      allow read, write: if true;
+      allow read, delete: if isLinkedUser(resource.data.senior_uid);
+      allow create: if isLinkedUser(request.resource.data.senior_uid);
+      allow update: if isLinkedUser(resource.data.senior_uid)
+        && isLinkedUser(request.resource.data.senior_uid);
     }
 
-    // Append-only dose logs: client can create, never update or delete
-    match /dose_logs/{logId} {
-      allow read, create: if true;
+    // Routines: readable/writable only by linked senior or linked caregivers
+    match /routines/{routineId} {
+      allow read, delete: if isLinkedUser(resource.data.senior_uid);
+      allow create: if isLinkedUser(request.resource.data.senior_uid);
+      allow update: if isLinkedUser(resource.data.senior_uid)
+        && isLinkedUser(request.resource.data.senior_uid);
+    }
+
+    // Routine logs: append-only for linked senior or linked caregivers
+    match /routine_logs/{logId} {
+      allow read: if isLinkedUser(resource.data.senior_uid);
+      allow create: if isLinkedUser(request.resource.data.senior_uid);
       allow update, delete: if false;
     }
 
-    // Append-only activity events: client can create, never update or delete
-    match /activity_events/{eventId} {
-      allow read, create: if true;
-      allow update, delete: if false;
+    // Repeat-ask state: readable/writable only by linked senior or linked caregivers
+    match /repeat_state/{stateId} {
+      allow read, delete: if isLinkedUser(resource.data.senior_uid) || isLinkedUser(stateId);
+      allow create: if isLinkedUser(request.resource.data.senior_uid) || isLinkedUser(stateId);
+      allow update: if isLinkedUser(resource.data.senior_uid) || isLinkedUser(stateId);
     }
 
-    // SOS events: client can create, never delete, and may only set resolved_at once
-    match /sos_events/{eventId} {
-      allow read, create: if true;
-      allow update: if resource.data.resolved_at == null
-        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['resolved_at'])
-        && request.resource.data.resolved_at is string;
+    // Caregiver flags: readable/creatable by linked senior or caregiver; acknowledgable by caregiver only
+    match /caregiver_flags/{flagId} {
+      allow read: if isLinkedUser(resource.data.senior_uid);
+      allow create: if isLinkedUser(request.resource.data.senior_uid);
+      allow update: if isCaregiverFor(resource.data.senior_uid)
+        && request.resource.data.senior_uid == resource.data.senior_uid;
       allow delete: if false;
     }
 
-    // Memory photos: caregiver-created only, scoped to primary owner, payload-validated
+    // Daily digests: server-written (Admin SDK), readable only by linked caregivers
+    match /digests/{digestId} {
+      allow read: if isCaregiverFor(resource.data.senior_uid);
+      allow write: if false;
+    }
+
+    // Dose logs: append-only for seniors, readable by linked senior or linked caregivers
+    match /dose_logs/{logId} {
+      allow read: if isLinkedUser(resource.data.senior_uid);
+      allow create: if isSenior(request.resource.data.senior_uid);
+      allow update, delete: if false;
+    }
+
+    // Activity events: append-only for seniors, readable by linked senior or linked caregivers
+    match /activity_events/{eventId} {
+      allow read: if isLinkedUser(resource.data.senior_uid);
+      allow create: if isSenior(request.resource.data.senior_uid);
+      allow update, delete: if false;
+    }
+
+    // SOS events: create by senior only, read by linked caregivers only, no client update/delete
+    match /sos_events/{eventId} {
+      allow create: if isSenior(request.resource.data.senior_uid);
+      allow read: if isCaregiverFor(resource.data.senior_uid);
+      allow update, delete: if false;
+    }
+
+    // Memory photos: caregiver-created/deleted only, readable by linked senior or caregiver, payload-validated
     match /memory_photos/{photoId} {
-      allow read: if resource.data.owner == 'primary';
-      allow create: if request.resource.data.keys().hasAll([
-          'owner', 'caption', 'data_url', 'width', 'height', 'bytes', 'created_at', 'created_by'
+      allow read: if isLinkedUser(resource.data.senior_uid);
+      allow create: if isCaregiverFor(request.resource.data.senior_uid)
+        && request.resource.data.keys().hasAll([
+          'senior_uid', 'owner', 'caption', 'data_url', 'width', 'height', 'bytes', 'created_at', 'created_by'
         ])
         && request.resource.data.owner == 'primary'
         && request.resource.data.created_by == 'caregiver'
@@ -61,8 +141,13 @@ service cloud.firestore {
         && (!('person_id' in request.resource.data) || request.resource.data.person_id == null || request.resource.data.person_id is string)
         && (!('taken_year' in request.resource.data) || request.resource.data.taken_year == null || (request.resource.data.taken_year is int && request.resource.data.taken_year >= 1000 && request.resource.data.taken_year <= 9999));
       allow update: if false;
-      allow delete: if resource.data.owner == 'primary'
+      allow delete: if isCaregiverFor(resource.data.senior_uid)
         && resource.data.created_by == 'caregiver';
+    }
+
+    // Default deny for any unmatched collection
+    match /{document=**} {
+      allow read, write: if false;
     }
   }
 }
