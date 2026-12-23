@@ -446,9 +446,9 @@ export const loadSessionContext = () => {
   };
 
   let medications = [
-    { name: 'Lisinopril', dosage: '10mg', scheduleTime: '08:00', status: 'confirmed' },
-    { name: 'Metformin', dosage: '500mg', scheduleTime: '13:00', status: 'pending' },
-    { name: 'Atorvastatin', dosage: '20mg', scheduleTime: '20:00', status: 'pending' },
+    { name: 'Lisinopril', dosage: '10mg', scheduleTime: '08:00', status: 'confirmed', instructions: 'Take 1 tablet in morning with a full glass of water.' },
+    { name: 'Metformin', dosage: '500mg', scheduleTime: '13:00', status: 'pending', instructions: 'Take with mid-day meal and dinner.' },
+    { name: 'Atorvastatin', dosage: '20mg', scheduleTime: '20:00', status: 'pending', instructions: 'Take half tablet at bedtime.' },
   ];
 
   try {
@@ -577,18 +577,32 @@ export const checkFastPath = (transcript = '', lang = 'en-US', extraContext = {}
 
   const ctx = loadSessionContext();
 
-  // 3. Medicine / Dose / Time questions: answer directly from DB, skip LLM for factual part
+  // 3. Medicine / Dose / Time questions: answer directly from DB, never from model knowledge
   const isMedGeneralQuery =
     /\b(what|which|list|tell me about)\s+(are\s+)?(my\s+)?(all\s+)?(med|meds|medicine|medicines|pill|pills|medication|medications|prescription|prescriptions)\b/i.test(
       lower
     );
-  const isDoseQuery = /\b(dose|dosage|how much|how many)\b/i.test(lower);
+  const isDoseQuery = /\b(dose|dosage|how much|how many|mg|milligram|milligrams)\b/i.test(lower);
   const isTimeOrScheduleQuery = /\b(when|what time|schedule|scheduled|how often)\b/i.test(lower);
+  const isDoseChangeOrAdviceQuery =
+    /\b(double|increase|decrease|extra|skip|stop taking|change)\b.*\b(dose|dosage|med|meds|medicine|medicines|medication|medications|pill|pills|tablet|tablets|lisinopril|metformin|atorvastatin)\b/i.test(
+      lower
+    ) || /\b(what should i take|can i take)\b/i.test(lower);
+
+  if (isDoseChangeOrAdviceQuery) {
+    return {
+      handled: true,
+      intent: 'medication_guard',
+      reply: 'I can only share your saved medicine schedule. Please ask your doctor or pharmacist.',
+      actionTrigger: { type: 'NONE', targetId: null },
+    };
+  }
+
   const matchedMed = (ctx.medications || []).find((m) =>
     new RegExp(`\\b${m.name.toLowerCase()}\\b`, 'i').test(lower)
   );
 
-  if (matchedMed && (isDoseQuery || isTimeOrScheduleQuery || isMedGeneralQuery || lower.includes(matchedMed.name.toLowerCase()))) {
+  if (matchedMed && (isDoseQuery || isTimeOrScheduleQuery || isMedGeneralQuery || /\b(how should i take|instructions)\b/i.test(lower) || lower.includes(matchedMed.name.toLowerCase()))) {
     const isDoseOnly = isDoseQuery && !isTimeOrScheduleQuery;
     const isTimeOnly = isTimeOrScheduleQuery && !isDoseQuery;
     let reply = '';
@@ -614,6 +628,19 @@ export const checkFastPath = (transcript = '', lang = 'en-US', extraContext = {}
       handled: true,
       intent: 'medication_factual',
       reply: `Your scheduled medications are: ${summary}.`,
+      actionTrigger: { type: 'NONE', targetId: null },
+    };
+  }
+
+  const mentionsMedContext =
+    /\b(med|meds|medicine|medicines|medication|medications|pill|pills|tablet|tablets|prescription|aspirin|ibuprofen|tylenol|paracetamol|insulin|vitamin|antibiotic)\b/i.test(
+      lower
+    );
+  if (isDoseQuery || (isTimeOrScheduleQuery && mentionsMedContext)) {
+    return {
+      handled: true,
+      intent: 'medication_guard',
+      reply: "I don't have that in your saved medicine schedule. Please ask your doctor or pharmacist.",
       actionTrigger: { type: 'NONE', targetId: null },
     };
   }
@@ -1427,7 +1454,8 @@ export async function handleVoice(transcript, options = {}) {
     };
   }
 
-  // 2. LLM Path: Top 4 Facts Retrieval (Skip for SOS and small talk)
+  // 4. LLM Path: Top-K Facts Retrieval (Skip for SOS and small talk)
+  const retrievalK = Number(options.topK) || 6;
   const shouldSkipRetrieval = EMERGENCY_WORDS.test(cleanText) || isSmallTalk(cleanText);
   let retrievedChunks = [];
   let retrievalDurationMs = 0;
@@ -1437,7 +1465,7 @@ export async function handleVoice(transcript, options = {}) {
     const tRetStart = Date.now();
     try {
       // Retrieval budget: must add < 300ms
-      const retPromise = retrieve(cleanText, 4);
+      const retPromise = retrieve(cleanText, retrievalK);
       const timeoutPromise = new Promise((_, reject) =>
         setTimeout(() => reject(new Error('Retrieval timeout (>280ms)')), 280)
       );
@@ -1445,7 +1473,7 @@ export async function handleVoice(transcript, options = {}) {
     } catch (retErr) {
       console.warn(`[geminiService] Fast retrieval fallback triggered: ${retErr.message}`);
       try {
-        retrievedChunks = await retrieve(cleanText, 4, { forceFallback: true });
+        retrievedChunks = await retrieve(cleanText, retrievalK, { forceFallback: true });
       } catch (_) {
         retrievedChunks = [];
       }
@@ -1454,6 +1482,33 @@ export async function handleVoice(transcript, options = {}) {
     factIds = retrievedChunks.map((c) => c.id);
     logger.markRetrieval(retrievalDurationMs, factIds);
     console.log(`[geminiService] Retrieval took ${retrievalDurationMs}ms (Used fact IDs: ${factIds.join(', ') || 'None'})`);
+
+    // Grounding guard: apply to memory/medicine/family intents; allow general chat to call Gemini freely
+    const isGroundedMemoryIntent =
+      /\b(family|daughter|son|husband|wife|cousin|neighbor|doctor|physician|caregiver|carer|phone|number|contact|birthday|visits|calls|lives)\b/i.test(cleanText) ||
+      /\b(bank|pin|password|wifi|wi-fi|passport|account|ssn|license|address|blood|allergy|allergies|diet|dietary|condition|conditions|career|job|hobby|hobbies|favorite|song|tea|ear|sundowning|routine|routines|walk|hydration|reading|stretch|bedtime)\b/i.test(cleanText) ||
+      /\b(med|meds|medicine|medicines|medication|medications|pill|pills|tablet|tablets|prescription|dose|dosage|lisinopril|metformin|atorvastatin)\b/i.test(cleanText);
+
+    if (retrievedChunks.length === 0 && isGroundedMemoryIntent) {
+      const guardReply = "I don't have that saved.";
+      if (typeof onToken === 'function') onToken(guardReply, guardReply);
+      if (typeof onSentence === 'function') onSentence(guardReply, lang);
+      return {
+        intent: 'chat',
+        language: lang,
+        reply: guardReply,
+        actionTrigger: { type: 'NONE', targetId: null },
+        fastPath: false,
+        groundingGuard: true,
+        retrievedFactIds: [],
+        retrievalMs: retrievalDurationMs,
+        intentKey: 'chat:other',
+        repeatCount: 0,
+        isRepeat: false,
+        shouldFlag: false,
+        logger,
+      };
+    }
   } else {
     logger.markRetrieval(0, []);
     console.log('[geminiService] Retrieval skipped for SOS / small talk (0ms added latency)');
