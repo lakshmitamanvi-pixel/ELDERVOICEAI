@@ -27,7 +27,7 @@ Web frontend built using Antigravity.
 - **Instant Fast-Path Routing (0ms)**: Zero-latency local dispatch for urgent queries (SOS emergency phrases, medication status check, date/time, and family memory lookups) without round-trip network delays.
 - **Hedged Fallback & Circuit Breaker**: Hedged parallel requests (primary model: `gemini-2.5-flash`, fallback model: `gemini-2.5-flash-lite`) and automated circuit breakers guarantee high availability even during rate limits or upstream latency spikes.
 - **Always-Visible Emergency SOS**: Persistent, high-contrast emergency trigger that dispatches immediate caregiver alerts via EmailJS / Firestore independent of LLM connectivity.
-- **Caregiver Dashboard**: PIN-authenticated management portal (`1984` default demo PIN) for tracking medication schedules, adherence logs, vitals, and family memory vault entries.
+- **Caregiver Dashboard**: Firebase Auth-authenticated management portal (role verified via custom claims or `caregivers/{uid}`) for tracking medication schedules, adherence logs, vitals, and family memory vault entries.
 - **WCAG AAA Compliant Interface**: Ultra-accessible interface designed for low-vision and fine-motor difficulties, featuring `min-h-[60px]` touch targets, high contrast tokens (`elderBlue`, `warmWhite`, `crimsonAlert`, `emeraldSuccess`), and gentle 0.9x TTS pacing.
 
 ---
@@ -53,7 +53,7 @@ Web frontend built using Antigravity.
 | Senior Voice Interface | Caregiver Management Dashboard |
 | :---: | :---: |
 | ![Senior Voice Assistant Interface](docs/screenshots/senior-assistant.png) | ![Caregiver Portal & Adherence](docs/screenshots/caregiver-dashboard.png) |
-| *High-contrast voice assistant with SOS button and instant audio feedback* | *PIN-protected medication scheduler, vitals log, and memory vault* |
+| *High-contrast voice assistant with SOS button and instant audio feedback* | *Authenticated medication scheduler, vitals log, and memory vault* |
 
 ---
 
@@ -75,7 +75,7 @@ Web frontend built using Antigravity.
    cp .env.example .env
    ```
    Environment variable names used by the application:
-   - **Google Gemini AI**: `VITE_GEMINI_API_KEY`, `GEMINI_API_KEY` (Node fallback), `PRIMARY_MODEL`, `FALLBACK_MODEL`, `VITE_GEMINI_MODEL`, `VITE_GEMINI_PRIMARY_MODEL`, `VITE_GEMINI_FALLBACK_MODEL`, `VITE_PRIMARY_TIMEOUT_MS`, `VITE_HEDGE_DELAY_MS`, `VITE_FALLBACK_TIMEOUT_MS`, `VITE_FILLER_TIMEOUT_MS`, `VITE_MAX_OUTPUT_TOKENS`
+   - **Google Gemini AI**: `GEMINI_API_KEY` (server-side only for `/api/gemini`), `GEMINI_RATE_LIMIT_MAX`, `GEMINI_RATE_LIMIT_WINDOW_MS`, `PRIMARY_MODEL`, `FALLBACK_MODEL`, `VITE_GEMINI_MODEL`, `VITE_GEMINI_PRIMARY_MODEL`, `VITE_GEMINI_FALLBACK_MODEL`, `VITE_PRIMARY_TIMEOUT_MS`, `VITE_HEDGE_DELAY_MS`, `VITE_FALLBACK_TIMEOUT_MS`, `VITE_FILLER_TIMEOUT_MS`, `VITE_MAX_OUTPUT_TOKENS`
    - **Firebase (optional, falls back to local storage if omitted)**: `VITE_FIREBASE_API_KEY`, `VITE_FIREBASE_AUTH_DOMAIN`, `VITE_FIREBASE_PROJECT_ID`, `VITE_FIREBASE_STORAGE_BUCKET`, `VITE_FIREBASE_MESSAGING_SENDER_ID`, `VITE_FIREBASE_APP_ID`, `VITE_FIREBASE_MEASUREMENT_ID`
    - **EmailJS (optional, simulated in console if omitted)**: `VITE_EMAILJS_SERVICE_ID`, `VITE_EMAILJS_TEMPLATE_ID`, `VITE_EMAILJS_PUBLIC_KEY`
 
@@ -154,7 +154,7 @@ node eval_grounding.js
 
 - **Not a Medical Device**: ElderVoice AI is an assistive prototype for communication, routine reminders, and caregiver awareness. It is not a certified medical device and is not intended for clinical diagnosis or treatment.
 - **No Diagnostic Advice**: The system never prescribes medication, calculates dosages, or diagnoses medical conditions. All medical and symptom queries return fixed guidance directing the senior to consult their doctor.
-- **Client-Side Key Exposure**: In this Vite client-side build, `VITE_GEMINI_API_KEY` is bundled into browser assets. This setup is intended strictly for hackathon prototyping and local development. Production deployments require a backend proxy to protect API credentials and enforce access controls.
+- **Server-Side Gemini Proxy**: All Gemini API requests are routed through the `/api/gemini` serverless endpoint with per-IP rate limiting so `GEMINI_API_KEY` stays strictly on the server and out of the client bundle.
 - **Multilingual Validation**: While Hindi (`hi`) and Telugu (`te`) deterministic replies and UI labels are functional, they require formal clinical and linguistic review by native speakers prior to production use.
 
 ---

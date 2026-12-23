@@ -1,4 +1,8 @@
-import { GoogleGenAI, Type } from '@google/genai';
+const Type = {
+  OBJECT: 'OBJECT',
+  STRING: 'STRING',
+  BOOLEAN: 'BOOLEAN',
+};
 import { SentenceBoundarySplitter } from './speechService.js';
 import { retrieve } from './memory_retriever.js';
 import { processRepeatAsk } from './repeatAskService.js';
@@ -35,13 +39,22 @@ const loadNodeEnvSync = () => {
 };
 loadNodeEnvSync();
 
+const STATIC_VITE_ENV = {
+  VITE_GEMINI_MODEL: typeof import.meta !== 'undefined' ? import.meta.env?.VITE_GEMINI_MODEL : undefined,
+  VITE_GEMINI_PRIMARY_MODEL: typeof import.meta !== 'undefined' ? import.meta.env?.VITE_GEMINI_PRIMARY_MODEL : undefined,
+  VITE_GEMINI_FALLBACK_MODEL: typeof import.meta !== 'undefined' ? import.meta.env?.VITE_GEMINI_FALLBACK_MODEL : undefined,
+  VITE_PRIMARY_TIMEOUT_MS: typeof import.meta !== 'undefined' ? import.meta.env?.VITE_PRIMARY_TIMEOUT_MS : undefined,
+  VITE_HEDGE_DELAY_MS: typeof import.meta !== 'undefined' ? import.meta.env?.VITE_HEDGE_DELAY_MS : undefined,
+  VITE_FALLBACK_TIMEOUT_MS: typeof import.meta !== 'undefined' ? import.meta.env?.VITE_FALLBACK_TIMEOUT_MS : undefined,
+  VITE_FILLER_TIMEOUT_MS: typeof import.meta !== 'undefined' ? import.meta.env?.VITE_FILLER_TIMEOUT_MS : undefined,
+  VITE_MAX_OUTPUT_TOKENS: typeof import.meta !== 'undefined' ? import.meta.env?.VITE_MAX_OUTPUT_TOKENS : undefined,
+};
+
 const readEnvVar = (keys) => {
   for (const key of keys) {
-    try {
-      if (typeof import.meta !== 'undefined' && import.meta?.env?.[key]) {
-        return String(import.meta.env[key]).trim();
-      }
-    } catch (_) {}
+    if (STATIC_VITE_ENV[key]) {
+      return String(STATIC_VITE_ENV[key]).trim();
+    }
     if (typeof process !== 'undefined' && process?.env?.[key]) {
       return String(process.env[key]).trim();
     }
@@ -70,38 +83,132 @@ export const MAX_OUTPUT_TOKENS = Math.max(1024, Number(readEnvVar(['VITE_MAX_OUT
 
 /**
  * ----------------------------------------------------------------------------
- * 10. SINGLE PERSISTENT HTTP CLIENT INSTANCE (Connection Reuse)
+ * 10. SINGLE PERSISTENT HTTP PROXY CLIENT (Calls /api/gemini; no client API key)
  * ----------------------------------------------------------------------------
  */
-const getApiKey = () => {
-  try {
-    if (typeof import.meta !== 'undefined' && import.meta?.env?.VITE_GEMINI_API_KEY) {
-      return import.meta.env.VITE_GEMINI_API_KEY;
-    }
-  } catch (_) {}
-
-  if (typeof process !== 'undefined' && process?.env) {
-    return process.env.VITE_GEMINI_API_KEY || process.env.GEMINI_API_KEY || '';
+const getGeminiEndpoint = () => {
+  if (typeof window !== 'undefined') {
+    return '/api/gemini';
   }
-  return '';
+  if (typeof process !== 'undefined' && process?.env?.GEMINI_PROXY_URL) {
+    return String(process.env.GEMINI_PROXY_URL).trim();
+  }
+  return 'http://localhost:3000/api/gemini';
+};
+
+const createProxyError = (status, message) => {
+  const err = new Error(message || `Gemini proxy error (${status})`);
+  err.status = status;
+  err.statusCode = status;
+  return err;
 };
 
 let persistentAiClient = null;
 
 export const getPersistentClient = () => {
   if (persistentAiClient) return persistentAiClient;
-  const currentKey = getApiKey();
-  if (!currentKey) {
-    console.warn('[geminiService] VITE_GEMINI_API_KEY is not defined.');
-    return null;
-  }
-  try {
-    persistentAiClient = new GoogleGenAI({ apiKey: currentKey });
-    return persistentAiClient;
-  } catch (err) {
-    console.error('[geminiService] Failed to initialize persistent GoogleGenAI client:', err);
-    return null;
-  }
+
+  persistentAiClient = {
+    models: {
+      async list() {
+        const response = await fetch(getGeminiEndpoint(), {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ action: 'listModels' }),
+        });
+        if (!response.ok) {
+          const errData = await response.json().catch(() => ({}));
+          throw createProxyError(response.status, errData?.error || response.statusText);
+        }
+        const data = await response.json();
+        return Array.isArray(data?.models) ? data.models : [];
+      },
+
+      async generateContent({ model, contents, config = {} }) {
+        const { abortSignal, ...restConfig } = config || {};
+        const response = await fetch(getGeminiEndpoint(), {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          signal: abortSignal,
+          body: JSON.stringify({
+            action: 'generateContent',
+            model,
+            contents,
+            config: restConfig,
+          }),
+        });
+        if (!response.ok) {
+          const errData = await response.json().catch(() => ({}));
+          throw createProxyError(response.status, errData?.error || response.statusText);
+        }
+        return response.json();
+      },
+
+      async generateContentStream({ model, contents, config = {} }) {
+        const { abortSignal, ...restConfig } = config || {};
+        const response = await fetch(getGeminiEndpoint(), {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          signal: abortSignal,
+          body: JSON.stringify({
+            action: 'generateContentStream',
+            model,
+            contents,
+            config: restConfig,
+          }),
+        });
+
+        if (!response.ok) {
+          const errData = await response.json().catch(() => ({}));
+          throw createProxyError(response.status, errData?.error || response.statusText);
+        }
+
+        if (!response.body || typeof response.body.getReader !== 'function') {
+          const payload = await response.json();
+          return (async function* () {
+            yield payload;
+          })();
+        }
+
+        const reader = response.body.getReader();
+        const decoder = new TextDecoder();
+
+        return (async function* () {
+          let buffer = '';
+          try {
+            while (true) {
+              const { value, done } = await reader.read();
+              if (done) break;
+              buffer += decoder.decode(value, { stream: true });
+              const lines = buffer.split('\n');
+              buffer = lines.pop() ?? '';
+              for (const line of lines) {
+                const trimmed = line.trim();
+                if (!trimmed) continue;
+                const parsed = JSON.parse(trimmed);
+                if (parsed?.error) {
+                  throw createProxyError(parsed.error.status || 500, parsed.error.message);
+                }
+                yield parsed;
+              }
+            }
+            const trailing = buffer.trim();
+            if (trailing) {
+              const parsed = JSON.parse(trailing);
+              if (parsed?.error) {
+                throw createProxyError(parsed.error.status || 500, parsed.error.message);
+              }
+              yield parsed;
+            }
+          } finally {
+            reader.releaseLock();
+          }
+        })();
+      },
+    },
+  };
+
+  return persistentAiClient;
 };
 
 export const getClient = getPersistentClient;
@@ -142,7 +249,7 @@ export async function checkStartupHealth() {
   modelsUnavailable = false;
 
   if (!client) {
-    const errorMsg = 'Client initialization failed: VITE_GEMINI_API_KEY is not defined or invalid.';
+    const errorMsg = 'Client initialization failed: Gemini proxy client unavailable.';
     console.error(`[Gemini StartupValidation] ERROR - ${errorMsg} Using canned reply fallback.`);
     modelsUnavailable = true;
     activePrimaryModel = '';
@@ -339,9 +446,9 @@ export const loadSessionContext = () => {
   };
 
   let medications = [
-    { name: 'Lisinopril', dosage: '10mg', scheduleTime: '08:00', status: 'confirmed' },
-    { name: 'Metformin', dosage: '500mg', scheduleTime: '13:00', status: 'pending' },
-    { name: 'Atorvastatin', dosage: '20mg', scheduleTime: '20:00', status: 'pending' },
+    { name: 'Lisinopril', dosage: '10mg', scheduleTime: '08:00', status: 'confirmed', instructions: 'Take 1 tablet in morning with a full glass of water.' },
+    { name: 'Metformin', dosage: '500mg', scheduleTime: '13:00', status: 'pending', instructions: 'Take with mid-day meal and dinner.' },
+    { name: 'Atorvastatin', dosage: '20mg', scheduleTime: '20:00', status: 'pending', instructions: 'Take half tablet at bedtime.' },
   ];
 
   try {
@@ -470,18 +577,32 @@ export const checkFastPath = (transcript = '', lang = 'en-US', extraContext = {}
 
   const ctx = loadSessionContext();
 
-  // 3. Medicine / Dose / Time questions: answer directly from DB, skip LLM for factual part
+  // 3. Medicine / Dose / Time questions: answer directly from DB, never from model knowledge
   const isMedGeneralQuery =
     /\b(what|which|list|tell me about)\s+(are\s+)?(my\s+)?(all\s+)?(med|meds|medicine|medicines|pill|pills|medication|medications|prescription|prescriptions)\b/i.test(
       lower
     );
-  const isDoseQuery = /\b(dose|dosage|how much|how many)\b/i.test(lower);
+  const isDoseQuery = /\b(dose|dosage|how much|how many|mg|milligram|milligrams)\b/i.test(lower);
   const isTimeOrScheduleQuery = /\b(when|what time|schedule|scheduled|how often)\b/i.test(lower);
+  const isDoseChangeOrAdviceQuery =
+    /\b(double|increase|decrease|extra|skip|stop taking|change)\b.*\b(dose|dosage|med|meds|medicine|medicines|medication|medications|pill|pills|tablet|tablets|lisinopril|metformin|atorvastatin)\b/i.test(
+      lower
+    ) || /\b(what should i take|can i take)\b/i.test(lower);
+
+  if (isDoseChangeOrAdviceQuery) {
+    return {
+      handled: true,
+      intent: 'medication_guard',
+      reply: 'I can only share your saved medicine schedule. Please ask your doctor or pharmacist.',
+      actionTrigger: { type: 'NONE', targetId: null },
+    };
+  }
+
   const matchedMed = (ctx.medications || []).find((m) =>
     new RegExp(`\\b${m.name.toLowerCase()}\\b`, 'i').test(lower)
   );
 
-  if (matchedMed && (isDoseQuery || isTimeOrScheduleQuery || isMedGeneralQuery || lower.includes(matchedMed.name.toLowerCase()))) {
+  if (matchedMed && (isDoseQuery || isTimeOrScheduleQuery || isMedGeneralQuery || /\b(how should i take|instructions)\b/i.test(lower) || lower.includes(matchedMed.name.toLowerCase()))) {
     const isDoseOnly = isDoseQuery && !isTimeOrScheduleQuery;
     const isTimeOnly = isTimeOrScheduleQuery && !isDoseQuery;
     let reply = '';
@@ -507,6 +628,19 @@ export const checkFastPath = (transcript = '', lang = 'en-US', extraContext = {}
       handled: true,
       intent: 'medication_factual',
       reply: `Your scheduled medications are: ${summary}.`,
+      actionTrigger: { type: 'NONE', targetId: null },
+    };
+  }
+
+  const mentionsMedContext =
+    /\b(med|meds|medicine|medicines|medication|medications|pill|pills|tablet|tablets|prescription|aspirin|ibuprofen|tylenol|paracetamol|insulin|vitamin|antibiotic)\b/i.test(
+      lower
+    );
+  if (isDoseQuery || (isTimeOrScheduleQuery && mentionsMedContext)) {
+    return {
+      handled: true,
+      intent: 'medication_guard',
+      reply: "I don't have that in your saved medicine schedule. Please ask your doctor or pharmacist.",
       actionTrigger: { type: 'NONE', targetId: null },
     };
   }
@@ -877,11 +1011,6 @@ function logGeminiCall({ modelUsed, fallbackTriggered, errorType, statusCode, fa
 
 function getInjectedFailure(role) {
   const key = role === 'primary' ? 'FORCE_PRIMARY_FAIL' : 'FORCE_FALLBACK_FAIL';
-  try {
-    if (typeof import.meta !== 'undefined' && import.meta?.env?.[key]) {
-      return String(import.meta.env[key]).trim().toLowerCase();
-    }
-  } catch (_) {}
   if (typeof process !== 'undefined' && process?.env?.[key]) {
     return String(process.env[key]).trim().toLowerCase();
   }
@@ -1325,7 +1454,8 @@ export async function handleVoice(transcript, options = {}) {
     };
   }
 
-  // 2. LLM Path: Top 4 Facts Retrieval (Skip for SOS and small talk)
+  // 4. LLM Path: Top-K Facts Retrieval (Skip for SOS and small talk)
+  const retrievalK = Number(options.topK) || 6;
   const shouldSkipRetrieval = EMERGENCY_WORDS.test(cleanText) || isSmallTalk(cleanText);
   let retrievedChunks = [];
   let retrievalDurationMs = 0;
@@ -1335,7 +1465,7 @@ export async function handleVoice(transcript, options = {}) {
     const tRetStart = Date.now();
     try {
       // Retrieval budget: must add < 300ms
-      const retPromise = retrieve(cleanText, 4);
+      const retPromise = retrieve(cleanText, retrievalK);
       const timeoutPromise = new Promise((_, reject) =>
         setTimeout(() => reject(new Error('Retrieval timeout (>280ms)')), 280)
       );
@@ -1343,7 +1473,7 @@ export async function handleVoice(transcript, options = {}) {
     } catch (retErr) {
       console.warn(`[geminiService] Fast retrieval fallback triggered: ${retErr.message}`);
       try {
-        retrievedChunks = await retrieve(cleanText, 4, { forceFallback: true });
+        retrievedChunks = await retrieve(cleanText, retrievalK, { forceFallback: true });
       } catch (_) {
         retrievedChunks = [];
       }
@@ -1352,6 +1482,33 @@ export async function handleVoice(transcript, options = {}) {
     factIds = retrievedChunks.map((c) => c.id);
     logger.markRetrieval(retrievalDurationMs, factIds);
     console.log(`[geminiService] Retrieval took ${retrievalDurationMs}ms (Used fact IDs: ${factIds.join(', ') || 'None'})`);
+
+    // Grounding guard: apply to memory/medicine/family intents; allow general chat to call Gemini freely
+    const isGroundedMemoryIntent =
+      /\b(family|daughter|son|husband|wife|cousin|neighbor|doctor|physician|caregiver|carer|phone|number|contact|birthday|visits|calls|lives)\b/i.test(cleanText) ||
+      /\b(bank|pin|password|wifi|wi-fi|passport|account|ssn|license|address|blood|allergy|allergies|diet|dietary|condition|conditions|career|job|hobby|hobbies|favorite|song|tea|ear|sundowning|routine|routines|walk|hydration|reading|stretch|bedtime)\b/i.test(cleanText) ||
+      /\b(med|meds|medicine|medicines|medication|medications|pill|pills|tablet|tablets|prescription|dose|dosage|lisinopril|metformin|atorvastatin)\b/i.test(cleanText);
+
+    if (retrievedChunks.length === 0 && isGroundedMemoryIntent) {
+      const guardReply = "I don't have that saved.";
+      if (typeof onToken === 'function') onToken(guardReply, guardReply);
+      if (typeof onSentence === 'function') onSentence(guardReply, lang);
+      return {
+        intent: 'chat',
+        language: lang,
+        reply: guardReply,
+        actionTrigger: { type: 'NONE', targetId: null },
+        fastPath: false,
+        groundingGuard: true,
+        retrievedFactIds: [],
+        retrievalMs: retrievalDurationMs,
+        intentKey: 'chat:other',
+        repeatCount: 0,
+        isRepeat: false,
+        shouldFlag: false,
+        logger,
+      };
+    }
   } else {
     logger.markRetrieval(0, []);
     console.log('[geminiService] Retrieval skipped for SOS / small talk (0ms added latency)');

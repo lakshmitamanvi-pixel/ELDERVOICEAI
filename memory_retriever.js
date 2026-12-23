@@ -12,10 +12,44 @@
  * ============================================================================
  */
 
-import { GoogleGenAI } from '@google/genai';
-
 const getFs = () => (typeof process !== 'undefined' && typeof process.getBuiltinModule === 'function' ? process.getBuiltinModule('fs') : null);
 const getPath = () => (typeof process !== 'undefined' && typeof process.getBuiltinModule === 'function' ? process.getBuiltinModule('path') : null);
+
+function getGeminiProxyEndpoint() {
+  if (typeof window !== 'undefined') {
+    return '/api/gemini';
+  }
+  if (typeof process !== 'undefined' && process?.env?.GEMINI_PROXY_URL) {
+    return String(process.env.GEMINI_PROXY_URL).trim();
+  }
+  return 'http://localhost:3000/api/gemini';
+}
+
+function createGeminiProxyClient() {
+  return {
+    models: {
+      async list() {
+        const res = await fetch(getGeminiProxyEndpoint(), {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ action: 'listModels' }),
+        });
+        if (!res.ok) throw new Error(`Proxy listModels failed (${res.status})`);
+        const data = await res.json();
+        return Array.isArray(data?.models) ? data.models : [];
+      },
+      async embedContent({ model, contents, config }) {
+        const res = await fetch(getGeminiProxyEndpoint(), {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ action: 'embedContent', model, contents, config }),
+        });
+        if (!res.ok) throw new Error(`Proxy embedContent failed (${res.status})`);
+        return res.json();
+      },
+    },
+  };
+}
 
 /**
  * ----------------------------------------------------------------------------
@@ -24,7 +58,7 @@ const getPath = () => (typeof process !== 'undefined' && typeof process.getBuilt
  */
 export function loadEnvironment() {
   if (typeof process === 'undefined' || !process.env) return;
-  if (process.env.VITE_GEMINI_API_KEY || process.env.GEMINI_API_KEY) return;
+  if (process.env.GEMINI_API_KEY) return;
 
   try {
     const p = getPath();
@@ -51,14 +85,6 @@ export function loadEnvironment() {
 }
 
 export function getApiKey() {
-  loadEnvironment();
-  if (typeof process !== 'undefined' && process.env) {
-    if (process.env.GEMINI_API_KEY) return process.env.GEMINI_API_KEY;
-    if (process.env.VITE_GEMINI_API_KEY) return process.env.VITE_GEMINI_API_KEY;
-  }
-  if (typeof import.meta !== 'undefined' && import.meta?.env) {
-    if (import.meta.env.VITE_GEMINI_API_KEY) return import.meta.env.VITE_GEMINI_API_KEY;
-  }
   return '';
 }
 
@@ -142,14 +168,25 @@ export const DEFAULT_MEDICATIONS = [
   },
 ];
 
+export const DEFAULT_ROUTINES = [
+  { id: 'rt-1', title: 'Morning Walk', scheduled_time: '07:30', days: ['daily'], notes: '15-minute gentle walk in the garden.' },
+  { id: 'rt-2', title: 'Afternoon Hydration', scheduled_time: '15:00', days: ['daily'], notes: 'Drink a full glass of water or chamomile tea.' },
+  { id: 'rt-3', title: 'Evening Reading', scheduled_time: '18:30', days: ['daily'], notes: 'Read poetry or listen to Moon River.' },
+  { id: 'rt-4', title: 'Bedtime Stretch', scheduled_time: '21:00', days: ['daily'], notes: 'Light stretching before sleep.' },
+];
+
 /**
  * ----------------------------------------------------------------------------
  * 3. FACT CHUNKING
- * Turns each person, anecdote, medicine record into:
+ * Turns each person, anecdote, medicine, routine record into:
  * { id, type, text, source_record_id }
  * ----------------------------------------------------------------------------
  */
-export function buildFactChunks({ profile = DEFAULT_PROFILE, medications = DEFAULT_MEDICATIONS } = {}) {
+export function buildFactChunks({
+  profile = DEFAULT_PROFILE,
+  medications = DEFAULT_MEDICATIONS,
+  routines = DEFAULT_ROUTINES,
+} = {}) {
   const chunks = [];
 
   // --- Type 1: Person (Family Members) ---
@@ -190,6 +227,16 @@ export function buildFactChunks({ profile = DEFAULT_PROFILE, medications = DEFAU
     });
   }
 
+  // --- Type 1b: Medical Profile (Allergies, Blood Type, Conditions) ---
+  if (profile?.bloodType || profile?.allergies || profile?.medicalNotes?.conditions) {
+    chunks.push({
+      id: 'chunk-medical-profile',
+      type: 'medical',
+      text: `Medical Profile for ${profile.fullName || 'Senior'} (${profile.preferredName || ''}): Blood Type: ${profile.bloodType || 'Unknown'}. Allergies: ${profile.allergies || 'None'}. Conditions: ${profile.medicalNotes?.conditions || 'None'}. Dietary restrictions: ${profile.medicalNotes?.dietaryRestrictions || 'None'}.`,
+      source_record_id: 'medicalProfile',
+    });
+  }
+
   // --- Type 2: Anecdote (Personal Facts) ---
   if (profile?.memoryVault?.personalFacts) {
     for (const pf of profile.memoryVault.personalFacts) {
@@ -223,6 +270,20 @@ export function buildFactChunks({ profile = DEFAULT_PROFILE, medications = DEFAU
         text: `Medication: ${med.name} ${med.dosage || ''}. Scheduled time: ${med.scheduleTime || 'N/A'}. Status: ${med.status || 'pending'}. Instructions: ${med.instructions || 'Take as directed.'}`,
         source_record_id: med.id || med.name,
         _entityName: med.name,
+      });
+    }
+  }
+
+  // --- Type 4: Daily Routines ---
+  if (Array.isArray(routines)) {
+    for (const rt of routines) {
+      const timeLabel = rt.scheduled_time || rt.time || 'N/A';
+      chunks.push({
+        id: `chunk-routine-${rt.id || rt.title}`,
+        type: 'routine',
+        text: `Daily Routine: ${rt.title} at ${timeLabel}. ${rt.notes || ''}`.trim(),
+        source_record_id: rt.id || rt.title,
+        _entityName: rt.title,
       });
     }
   }
@@ -386,25 +447,124 @@ export function checkExactNameMatch(chunk, query) {
     }
   }
 
+  if (chunk.type === 'routine' && chunk._entityName) {
+    const titleLower = chunk._entityName.toLowerCase();
+    const escaped = titleLower.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    if (new RegExp(`(^|\\b|\\s)${escaped}(\\b|\\s|$)`, 'i').test(q)) {
+      return true;
+    }
+  }
+
   return false;
 }
+
+const KEYWORD_SYNONYMS = {
+  doctor: ['physician', 'dr'],
+  physician: ['doctor', 'dr'],
+  carer: ['caregiver', 'caretaker'],
+  caregiver: ['carer', 'caretaker'],
+  medicine: ['medication', 'med', 'pill', 'tablet'],
+  medications: ['medication', 'medicine', 'pill', 'tablet'],
+  medicines: ['medication', 'medicine', 'pill', 'tablet'],
+  pill: ['medication', 'medicine', 'tablet'],
+  pills: ['medication', 'medicine', 'tablet'],
+  allergy: ['allergies'],
+  allergies: ['allergy'],
+  hobbies: ['hobby', 'gardened', 'gardening'],
+  hobby: ['hobbies', 'gardened', 'gardening'],
+  song: ['music', 'moon river'],
+  music: ['song', 'moon river'],
+  job: ['career', 'taught', 'teacher'],
+  work: ['career', 'taught'],
+  career: ['taught', 'job'],
+  visit: ['visits', 'sunday'],
+  visits: ['visit', 'sunday'],
+  call: ['calls', 'wednesday'],
+  calls: ['call', 'wednesday'],
+  husband: ['arthur', 'married'],
+  wife: ['married'],
+  eat: ['dietary', 'diet', 'food'],
+  diet: ['dietary', 'low sodium'],
+  food: ['dietary', 'diet'],
+  routine: ['daily', 'schedule'],
+  routines: ['daily', 'schedule'],
+  sleep: ['bedtime', 'stretch'],
+  water: ['hydration', 'drink'],
+};
+
+const STOP_WORDS = new Set([
+  'what', 'when', 'where', 'which', 'who', 'whom', 'whose', 'why', 'how',
+  'the', 'and', 'for', 'with', 'does', 'did', 'are', 'was', 'were', 'can',
+  'should', 'would', 'could', 'have', 'has', 'had', 'about', 'tell', 'please',
+  'give', 'show', 'much', 'many', 'any', 'some', 'that', 'this', 'from',
+]);
 
 export function computeKeywordOverlapScore(chunk, query) {
   const cleanQuery = query.toLowerCase().replace(/[^a-z0-9\s]/g, ' ');
   const tokens = cleanQuery
     .split(/\s+/)
     .map((t) => t.trim())
-    .filter((t) => t.length > 2 && !['what', 'when', 'where', 'which', 'who', 'the', 'and', 'for', 'with', 'does'].includes(t));
+    .filter((t) => t.length > 2 && !STOP_WORDS.has(t));
 
-  if (!tokens.length) return 0.1;
+  if (!tokens.length) return 0;
 
   const textLower = chunk.text.toLowerCase();
   let matches = 0;
   for (const token of tokens) {
-    if (textLower.includes(token)) matches++;
+    if (textLower.includes(token)) {
+      matches += 1;
+      continue;
+    }
+    const syns = KEYWORD_SYNONYMS[token];
+    if (syns && syns.some((s) => textLower.includes(s))) {
+      matches += 0.85;
+    }
   }
 
   return Math.min(0.95, matches / tokens.length);
+}
+
+export function rerankChunks(scoredResults, query, minScore = 0.18) {
+  const rawQuery = String(query || '');
+  const q = rawQuery.toLowerCase();
+
+  // Extract capitalized non-initial proper names (e.g. "Priya", "Deepak") from query
+  const properNames = rawQuery
+    .split(/\s+/)
+    .slice(1)
+    .map((w) => w.replace(/[^a-zA-Z]/g, ''))
+    .filter((w) => w.length >= 3 && /^[A-Z][a-z]+$/.test(w))
+    .filter((w) => !['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday', 'Morning', 'Afternoon', 'Evening', 'Bedtime', 'Vitamin', 'Apple'].includes(w));
+
+  const isMedIntent = /\b(med|meds|medicine|medicines|medication|medications|pill|pills|dose|dosage|tablet)\b/i.test(q);
+  const isRoutineIntent = /\b(routine|routines|walk|hydration|reading|stretch|bedtime|afternoon|evening|morning)\b/i.test(q);
+  const isMedicalIntent = /\b(allergy|allergies|blood|condition|conditions|diet|dietary|doctor|physician)\b/i.test(q);
+  const isPersonIntent = /\b(who|family|daughter|son|husband|phone|number|visit|visits|call|calls|caregiver|carer)\b/i.test(q);
+
+  return scoredResults
+    .map((item) => {
+      let rerankScore = item.score;
+      if (rerankScore > 0) {
+        if (isMedIntent && item.type === 'medicine') rerankScore += 0.15;
+        if (isRoutineIntent && item.type === 'routine') rerankScore += 0.15;
+        if (isMedicalIntent && (item.type === 'medical' || item.source_record_id === 'primaryPhysician')) rerankScore += 0.15;
+        if (isPersonIntent && item.type === 'person') rerankScore += 0.12;
+
+        // Penalize when query names a specific person/entity not present in this chunk
+        if (properNames.length > 0 && !item._isExact) {
+          const textLower = item.text.toLowerCase();
+          const hasNamedEntity = properNames.some((n) => textLower.includes(n.toLowerCase()));
+          if (!hasNamedEntity) {
+            rerankScore *= 0.25;
+          }
+        }
+      }
+      return {
+        ...item,
+        score: Math.round(rerankScore * 10000) / 10000,
+      };
+    })
+    .filter((item) => item._isExact || item.score >= minScore);
 }
 
 /**
@@ -415,8 +575,8 @@ export function computeKeywordOverlapScore(chunk, query) {
 export class MemoryRetriever {
   constructor(options = {}) {
     this.cachePath = getCachePath(options.cachePath);
-    this.apiKey = options.apiKey || getApiKey();
-    this.ai = options.ai || (this.apiKey ? new GoogleGenAI({ apiKey: this.apiKey }) : null);
+    this.apiKey = '';
+    this.ai = options.ai || createGeminiProxyClient();
     this.model =
       options.model ||
       (typeof process !== 'undefined' && (process.env?.GEMINI_EMBEDDING_MODEL || process.env?.VITE_GEMINI_EMBEDDING_MODEL)) ||
@@ -492,7 +652,7 @@ export class MemoryRetriever {
     }
   }
 
-  async retrieve(query, k = 4, options = {}) {
+  async retrieve(query, k = 6, options = {}) {
     try {
       if (!this.isInitialized) {
         await this.initialize();
@@ -575,9 +735,11 @@ export class MemoryRetriever {
         };
       });
 
-      // 4. Hybrid ranking: Exact matches are guaranteed in the top-k
-      const exacts = scoredResults.filter((r) => r._isExact).sort((a, b) => b.score - a.score);
-      const others = scoredResults.filter((r) => !r._isExact).sort((a, b) => b.score - a.score);
+      // 4. Rerank + filter irrelevant chunks, keeping exact matches guaranteed in top-k
+      const minScore = typeof options.minScore === 'number' ? options.minScore : 0.18;
+      const reranked = rerankChunks(scoredResults, cleanQuery, minScore);
+      const exacts = reranked.filter((r) => r._isExact).sort((a, b) => b.score - a.score);
+      const others = reranked.filter((r) => !r._isExact).sort((a, b) => b.score - a.score);
 
       const combined = [...exacts, ...others].slice(0, k);
 
@@ -612,7 +774,7 @@ export function getDefaultRetriever() {
   return defaultRetrieverInstance;
 }
 
-export async function retrieve(query, k = 4, options = {}) {
+export async function retrieve(query, k = 6, options = {}) {
   const retriever = options.retriever || getDefaultRetriever();
   return retriever.retrieve(query, k, options);
 }
