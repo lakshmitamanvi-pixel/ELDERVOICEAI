@@ -8,6 +8,13 @@ import { retrieve } from './memory_retriever.js';
 import { processRepeatAsk } from './repeatAskService.js';
 import { prependWarmPhrase, UNKNOWN_INTENT_KEY } from '../utils/repeatAsk.js';
 import { getRemainingRoutinesToday } from '../utils/routineSchedule.js';
+import {
+  VOICE_INTENTS,
+  routeKeywordIntent,
+  parseAndValidateLlmResponse,
+  detectLanguageFromText,
+  normalizeIsoLanguage,
+} from '../utils/keywordRouter.js';
 
 /**
  * ----------------------------------------------------------------------------
@@ -64,7 +71,7 @@ const readEnvVar = (keys) => {
 
 export const PRIMARY_MODEL = readEnvVar(['PRIMARY_MODEL', 'VITE_GEMINI_PRIMARY_MODEL', 'VITE_GEMINI_MODEL']);
 export const FALLBACK_MODEL = readEnvVar(['FALLBACK_MODEL', 'VITE_GEMINI_FALLBACK_MODEL']);
-export const CANNED_FALLBACK_REPLY = "I'm not sure, shall I ask ur family?";
+export const CANNED_FALLBACK_REPLY = "I am listening. Please try again in a moment.";
 
 export const MODEL = PRIMARY_MODEL;
 export const MODELS = [PRIMARY_MODEL, FALLBACK_MODEL].filter(Boolean);
@@ -505,15 +512,38 @@ export const getRelevantContextSubset = (query = '') => {
 
 /**
  * System prompt for ElderVoice elderly-assistant (read aloud via TTS).
+ * Instructs Gemini to detect input language, reply in that same language, and return ONLY valid JSON.
  */
-export const SYSTEM_PROMPT =
+const BASE_SYSTEM_PROMPT =
   'You are ElderVoice, a warm, kind companion for an elderly person. ' +
+  'Detect the language of the user input (e.g. English "en", Hindi "hi", Telugu "te", Spanish "es", French "fr", German "de", Mandarin "zh") and ALWAYS write "reply" in that SAME language. ' +
   'Reply in 1 to 3 short sentences using plain, easy words. ' +
   'Never use markdown, bullet points, or emojis because your reply is read aloud. ' +
   'Ask at most 1 gentle follow-up question. ' +
-  'For general chat, greetings, stories, jokes, or feelings, respond warmly and naturally. ' +
-  'When asked about family, people, medications, appointments, or personal events, answer ONLY from the provided RETRIEVED_MEMORY_CONTEXT; if the answer is not in that context, say "I\'m not sure, shall I ask ur family?" ' +
-  'Never give medical advice or medication dosing instructions.';
+  'Never give medical advice or medication dosing instructions. ';
+
+const JSON_SCHEMA_AND_EXAMPLES =
+  'Return ONLY valid JSON with no markdown fences and no extra text using this exact schema: ' +
+  '{"intent":"open_medicines|open_memories|open_sos|query_medicines|chat","language":"<ISO 639-1 code>","reply":"<short spoken reply in the same language>"}.\n' +
+  'Examples:\n' +
+  'User: "How are you today?"\n' +
+  'Output: {"intent":"chat","language":"en","reply":"I am doing well, thank you for asking. How are you feeling today?"}\n' +
+  'User: "आज मेरी तबीयत थोड़ी सुस्त है"\n' +
+  'Output: {"intent":"chat","language":"hi","reply":"मैं समझ सकता हूँ। कृपया थोड़ा आराम करें और पानी पिएं।"}\n' +
+  'User: "నాకు ఈరోజు మందులు ఏమిటి?"\n' +
+  'Output: {"intent":"query_medicines","language":"te","reply":"ఈరోజు మీ మందుల వివరాలను మందుల విభాగంలో చూడవచ్చు."}';
+
+export const CHAT_SYSTEM_PROMPT =
+  BASE_SYSTEM_PROMPT +
+  'Answer general questions and friendly conversation naturally and helpfully. ' +
+  JSON_SCHEMA_AND_EXAMPLES;
+
+export const MEMORY_SYSTEM_PROMPT =
+  BASE_SYSTEM_PROMPT +
+  'Answer ONLY from RETRIEVED_MEMORY_CONTEXT; if the answer is not in RETRIEVED_MEMORY_CONTEXT, say "I don\'t have that saved." (in the user language). ' +
+  JSON_SCHEMA_AND_EXAMPLES;
+
+export const SYSTEM_PROMPT = CHAT_SYSTEM_PROMPT;
 
 export const SYSTEM = SYSTEM_PROMPT; // Backward compatibility alias
 
@@ -1026,6 +1056,8 @@ export async function call_llm(prompt, options = {}) {
     logger,
     primaryTimeoutMs = PRIMARY_TIMEOUT_MS,
     fallbackTimeoutMs = FALLBACK_TIMEOUT_MS,
+    jsonMode = false,
+    responseSchema = RESPONSE_SCHEMA,
   } = options;
 
   const callStart = Date.now();
@@ -1087,7 +1119,7 @@ export async function call_llm(prompt, options = {}) {
 
     const splitter = new SentenceBoundarySplitter((s) => {
       spokenSentencesCount++;
-      if (typeof onSentence === 'function') onSentence(s);
+      if (!jsonMode && typeof onSentence === 'function') onSentence(s);
     });
 
     const injectedMode = getInjectedFailure(role);
@@ -1098,6 +1130,7 @@ export async function call_llm(prompt, options = {}) {
       temperature: 0.4,
       maxOutputTokens: MAX_OUTPUT_TOKENS,
       abortSignal: abortController.signal,
+      ...(jsonMode ? { responseMimeType: 'application/json', responseSchema } : {}),
       ...(thinkingConfig ? { thinkingConfig } : {}),
     };
 
@@ -1172,8 +1205,10 @@ export async function call_llm(prompt, options = {}) {
         }
 
         fullText += text;
-        splitter.push(text);
-        if (typeof onToken === 'function') onToken(text, fullText);
+        if (!jsonMode) {
+          splitter.push(text);
+          if (typeof onToken === 'function') onToken(text, fullText);
+        }
       }
 
       clearTimeout(ttftTimer);
@@ -1401,10 +1436,13 @@ export async function handleVoice(transcript, options = {}) {
     lang = 'en-US',
   } = options;
 
+  const fallbackIsoLang = normalizeIsoLanguage(lang);
+
   if (!transcript || typeof transcript !== 'string' || !transcript.trim()) {
     return {
-      intent: 'unknown',
-      reply: REPLIES.unknown.en,
+      intent: 'chat',
+      language: fallbackIsoLang,
+      reply: REPLIES.unknown[fallbackIsoLang] || REPLIES.unknown.en,
       actionTrigger: { type: 'NONE', targetId: null },
       fastPath: true,
       logger,
@@ -1412,13 +1450,78 @@ export async function handleVoice(transcript, options = {}) {
   }
 
   const cleanText = transcript.trim();
+  const ctx = loadSessionContext();
+  const medications = Array.isArray(options.medications) ? options.medications : ctx.medications;
+  const activeRetrieve = typeof options.retrieveFn === 'function' ? options.retrieveFn : retrieve;
 
-  // 1. FAST-PATH (No LLM): Check rules/keywords
-  const fastPathResult = checkFastPath(cleanText, lang, {
-    routines: options.routines,
-    routineLogs: options.routineLogs,
-    nowUTC: options.nowUTC,
-  });
+  // 1. SOS fast-path (unchanged)
+  if (EMERGENCY_WORDS.test(cleanText)) {
+    const sosResult = checkFastPath(cleanText, lang, {
+      routines: options.routines,
+      routineLogs: options.routineLogs,
+      nowUTC: options.nowUTC,
+    });
+    if (sosResult && sosResult.intent === 'emergency') {
+      logger.markFastPath(sosResult.intent);
+      const detectedSosLang = detectLanguageFromText(cleanText, fallbackIsoLang);
+      if (typeof onSentence === 'function') onSentence(sosResult.reply, detectedSosLang);
+      if (typeof onToken === 'function') onToken(sosResult.reply, sosResult.reply);
+      return {
+        intent: sosResult.intent,
+        language: detectedSosLang,
+        reply: sosResult.reply,
+        actionTrigger: sosResult.actionTrigger || { type: 'TRIGGER_ALERT', targetId: 'sos' },
+        fastPath: true,
+        retrievedFactIds: [],
+        retrievalMs: 0,
+        intentKey: UNKNOWN_INTENT_KEY,
+        repeatCount: 0,
+        isRepeat: false,
+        shouldFlag: false,
+        logger,
+      };
+    }
+  }
+
+  // 2. Multilingual Keyword Router fast-path (No LLM)
+  const keywordRoute = options.skipFastPath
+    ? null
+    : routeKeywordIntent(cleanText, fallbackIsoLang, medications);
+  if (keywordRoute) {
+    logger.markFastPath(keywordRoute.intent);
+    if (typeof onSentence === 'function') {
+      onSentence(keywordRoute.reply, keywordRoute.language);
+    }
+    if (typeof onToken === 'function') {
+      onToken(keywordRoute.reply, keywordRoute.reply);
+    }
+    return {
+      intent: keywordRoute.intent,
+      language: keywordRoute.language,
+      reply: keywordRoute.reply,
+      actionTrigger:
+        keywordRoute.intent === 'query_medicines'
+          ? { type: 'CONFIRM_MEDICATION', targetId: null }
+          : { type: 'NONE', targetId: null },
+      fastPath: true,
+      retrievedFactIds: [],
+      retrievalMs: 0,
+      intentKey: UNKNOWN_INTENT_KEY,
+      repeatCount: 0,
+      isRepeat: false,
+      shouldFlag: false,
+      logger,
+    };
+  }
+
+  // 3. Legacy FAST-PATH (time/date, who is, routine)
+  const fastPathResult = options.skipFastPath
+    ? null
+    : checkFastPath(cleanText, lang, {
+        routines: options.routines,
+        routineLogs: options.routineLogs,
+        nowUTC: options.nowUTC,
+      });
   if (fastPathResult) {
     logger.markFastPath(fastPathResult.intent);
     const repeatMeta = await processRepeatAsk(
@@ -1433,14 +1536,16 @@ export async function handleVoice(transcript, options = {}) {
       repeatMeta.key !== UNKNOWN_INTENT_KEY
         ? prependWarmPhrase(fastPathResult.reply, repeatMeta.repeatCount)
         : fastPathResult.reply;
+    const detectedFastLang = detectLanguageFromText(cleanText, fallbackIsoLang);
     if (typeof onSentence === 'function') {
-      onSentence(finalReply);
+      onSentence(finalReply, detectedFastLang);
     }
     if (typeof onToken === 'function') {
       onToken(finalReply, finalReply);
     }
     return {
       intent: fastPathResult.intent,
+      language: detectedFastLang,
       reply: finalReply,
       actionTrigger: fastPathResult.actionTrigger || { type: 'NONE', targetId: null },
       fastPath: true,
@@ -1457,6 +1562,11 @@ export async function handleVoice(transcript, options = {}) {
   // 4. LLM Path: Top-K Facts Retrieval (Skip for SOS and small talk)
   const retrievalK = Number(options.topK) || 6;
   const shouldSkipRetrieval = EMERGENCY_WORDS.test(cleanText) || isSmallTalk(cleanText);
+  const isGroundedMemoryIntent =
+    /\b(family|daughter|son|husband|wife|cousin|neighbor|doctor|physician|caregiver|carer|phone|number|contact|birthday|visits|calls|lives)\b/i.test(cleanText) ||
+    /\b(bank|pin|password|wifi|wi-fi|passport|account|ssn|license|address|blood|allergy|allergies|diet|dietary|condition|conditions|career|job|hobby|hobbies|favorite|song|tea|ear|sundowning|routine|routines|walk|hydration|reading|stretch|bedtime)\b/i.test(cleanText) ||
+    /\b(med|meds|medicine|medicines|medication|medications|pill|pills|tablet|tablets|prescription|dose|dosage|lisinopril|metformin|atorvastatin)\b/i.test(cleanText);
+
   let retrievedChunks = [];
   let retrievalDurationMs = 0;
   let factIds = [];
@@ -1465,7 +1575,7 @@ export async function handleVoice(transcript, options = {}) {
     const tRetStart = Date.now();
     try {
       // Retrieval budget: must add < 300ms
-      const retPromise = retrieve(cleanText, retrievalK);
+      const retPromise = activeRetrieve(cleanText, retrievalK);
       const timeoutPromise = new Promise((_, reject) =>
         setTimeout(() => reject(new Error('Retrieval timeout (>280ms)')), 280)
       );
@@ -1473,7 +1583,7 @@ export async function handleVoice(transcript, options = {}) {
     } catch (retErr) {
       console.warn(`[geminiService] Fast retrieval fallback triggered: ${retErr.message}`);
       try {
-        retrievedChunks = await retrieve(cleanText, retrievalK, { forceFallback: true });
+        retrievedChunks = await activeRetrieve(cleanText, retrievalK, { forceFallback: true });
       } catch (_) {
         retrievedChunks = [];
       }
@@ -1484,11 +1594,6 @@ export async function handleVoice(transcript, options = {}) {
     console.log(`[geminiService] Retrieval took ${retrievalDurationMs}ms (Used fact IDs: ${factIds.join(', ') || 'None'})`);
 
     // Grounding guard: apply to memory/medicine/family intents; allow general chat to call Gemini freely
-    const isGroundedMemoryIntent =
-      /\b(family|daughter|son|husband|wife|cousin|neighbor|doctor|physician|caregiver|carer|phone|number|contact|birthday|visits|calls|lives)\b/i.test(cleanText) ||
-      /\b(bank|pin|password|wifi|wi-fi|passport|account|ssn|license|address|blood|allergy|allergies|diet|dietary|condition|conditions|career|job|hobby|hobbies|favorite|song|tea|ear|sundowning|routine|routines|walk|hydration|reading|stretch|bedtime)\b/i.test(cleanText) ||
-      /\b(med|meds|medicine|medicines|medication|medications|pill|pills|tablet|tablets|prescription|dose|dosage|lisinopril|metformin|atorvastatin)\b/i.test(cleanText);
-
     if (retrievedChunks.length === 0 && isGroundedMemoryIntent) {
       const guardReply = "I don't have that saved.";
       if (typeof onToken === 'function') onToken(guardReply, guardReply);
@@ -1514,19 +1619,24 @@ export async function handleVoice(transcript, options = {}) {
     console.log('[geminiService] Retrieval skipped for SOS / small talk (0ms added latency)');
   }
 
-  // Inject ONLY top 4 facts into prompt in a clear "RETRIEVED_MEMORY_CONTEXT" block
-  const contextBlock = retrievedChunks.length > 0
-    ? `RETRIEVED_MEMORY_CONTEXT:\n${retrievedChunks.map((c) => `- [${c.id}]: ${c.text}`).join('\n')}`
-    : 'RETRIEVED_MEMORY_CONTEXT:\n(None)';
+  const activeSystemPrompt = isGroundedMemoryIntent ? MEMORY_SYSTEM_PROMPT : CHAT_SYSTEM_PROMPT;
 
-  const promptWithContext = `QUESTION:\n${cleanText}\n\n${contextBlock}`;
+  // Inject retrieved facts into prompt when grounded or when chunks exist
+  const promptWithContext =
+    isGroundedMemoryIntent || retrievedChunks.length > 0
+      ? `QUESTION:\n${cleanText}\n\n${
+          retrievedChunks.length > 0
+            ? `RETRIEVED_MEMORY_CONTEXT:\n${retrievedChunks.map((c) => `- [${c.id}]: ${c.text}`).join('\n')}`
+            : 'RETRIEVED_MEMORY_CONTEXT:\n(None)'
+        }`
+      : cleanText;
 
   // Guaranteed SOS path: if emergency words detected, still allow SOS alert if call_llm fails or returns canned
   const llmRunner = typeof options.callLlmFn === 'function' ? options.callLlmFn : call_llm;
   const result = await llmRunner(promptWithContext, {
-    systemInstruction: SYSTEM_PROMPT,
-    onToken,
-    onSentence,
+    systemInstruction: activeSystemPrompt,
+    jsonMode: true,
+    responseSchema: RESPONSE_SCHEMA,
     onFirstToken: (model) => {
       logger.markLLMFirstToken(model);
       if (typeof onFirstToken === 'function') onFirstToken(model);
@@ -1537,18 +1647,36 @@ export async function handleVoice(transcript, options = {}) {
   if (result.model === 'canned' && EMERGENCY_WORDS.test(cleanText)) {
     const emergencyReply =
       'Emergency alert activated. Calling your daughter Sarah and alerting your caregiver right now. Please sit down and stay calm.';
-    if (typeof onSentence === 'function') onSentence(emergencyReply);
+    if (typeof onSentence === 'function') onSentence(emergencyReply, fallbackIsoLang);
     return {
       intent: 'emergency',
+      language: fallbackIsoLang,
       reply: emergencyReply,
       actionTrigger: { type: 'TRIGGER_ALERT', targetId: 'sos' },
       logger,
     };
   }
 
+  const validated =
+    result.model === 'canned'
+      ? {
+          intent: 'chat',
+          language: detectLanguageFromText(cleanText, fallbackIsoLang),
+          reply: REPLIES.unknown[detectLanguageFromText(cleanText, fallbackIsoLang)] || result.text,
+        }
+      : parseAndValidateLlmResponse(result.text, cleanText, fallbackIsoLang, medications);
+
+  if (typeof onToken === 'function') {
+    onToken(validated.reply, validated.reply);
+  }
+  if (typeof onSentence === 'function') {
+    onSentence(validated.reply, validated.language);
+  }
+
   return {
-    intent: result.model === 'canned' ? 'unknown' : 'assistant_response',
-    reply: result.text,
+    intent: validated.intent,
+    language: validated.language,
+    reply: validated.reply,
     model: result.model,
     fallbackTriggered: Boolean(result.fallbackTriggered),
     errorType: result.errorType || null,
@@ -1649,10 +1777,11 @@ export const REPLIES = {
 export const RESPONSE_SCHEMA = {
   type: Type.OBJECT,
   properties: {
-    intent: { type: Type.STRING, enum: INTENTS },
-    language: { type: Type.STRING, enum: ['en', 'hi', 'te'] },
+    intent: { type: Type.STRING, enum: VOICE_INTENTS },
+    language: { type: Type.STRING },
+    reply: { type: Type.STRING },
   },
-  required: ['intent', 'language'],
+  required: ['intent', 'language', 'reply'],
 };
 
 export const SAFE_FALLBACK_RESPONSE = Object.freeze({
@@ -1682,6 +1811,8 @@ export default {
   EMERGENCY_WORDS,
   SYSTEM,
   SYSTEM_PROMPT,
+  CHAT_SYSTEM_PROMPT,
+  MEMORY_SYSTEM_PROMPT,
   RESPONSE_SCHEMA,
   SAFE_FALLBACK_RESPONSE,
   CircuitBreaker,
