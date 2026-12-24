@@ -8,13 +8,34 @@ import { retrieve } from './memory_retriever.js';
 import { processRepeatAsk } from './repeatAskService.js';
 import { prependWarmPhrase, UNKNOWN_INTENT_KEY } from '../utils/repeatAsk.js';
 import { getRemainingRoutinesToday } from '../utils/routineSchedule.js';
-import {
-  VOICE_INTENTS,
-  routeKeywordIntent,
-  parseAndValidateLlmResponse,
-  detectLanguageFromText,
-  normalizeIsoLanguage,
-} from '../utils/keywordRouter.js';
+
+const VOICE_INTENTS = ['open_medicines', 'open_memories', 'open_sos', 'query_medicines', 'chat'];
+const normalizeIsoLanguage = (lang = 'en') => String(lang || 'en').split('-')[0].toLowerCase() || 'en';
+
+function parseLlmJsonReply(rawText, fallbackLang = 'en') {
+  if (typeof rawText === 'string') {
+    try {
+      const parsed = JSON.parse(rawText.replace(/```json|```/gi, '').trim());
+      if (parsed && typeof parsed === 'object') {
+        const intent = VOICE_INTENTS.includes(parsed.intent) ? parsed.intent : 'chat';
+        const language =
+          typeof parsed.language === 'string' && parsed.language.trim() ? parsed.language.trim() : fallbackLang;
+        const reply =
+          typeof parsed.reply === 'string' && parsed.reply.trim()
+            ? parsed.reply.trim()
+            : REPLIES.unknown[fallbackLang] || REPLIES.unknown.en;
+        return { intent, language, reply };
+      }
+    } catch (_) {
+      // fall through to safe fallback
+    }
+  }
+  return {
+    intent: 'chat',
+    language: fallbackLang,
+    reply: REPLIES.unknown[fallbackLang] || REPLIES.unknown.en,
+  };
+}
 
 /**
  * ----------------------------------------------------------------------------
@@ -628,7 +649,11 @@ export const checkFastPath = (transcript = '', lang = 'en-US', extraContext = {}
     };
   }
 
-  const matchedMed = (ctx.medications || []).find((m) =>
+  const activeMedications = Array.isArray(extraContext.medications)
+    ? extraContext.medications
+    : ctx.medications || [];
+
+  const matchedMed = activeMedications.find((m) =>
     new RegExp(`\\b${m.name.toLowerCase()}\\b`, 'i').test(lower)
   );
 
@@ -653,7 +678,15 @@ export const checkFastPath = (transcript = '', lang = 'en-US', extraContext = {}
   }
 
   if (isMedGeneralQuery && !lower.includes('take') && !lower.includes('taken')) {
-    const summary = (ctx.medications || []).map((m) => `${m.name} ${m.dosage} at ${m.scheduleTime}`).join(', ');
+    if (activeMedications.length === 0) {
+      return {
+        handled: true,
+        intent: 'medication_factual',
+        reply: "I don't have that saved.",
+        actionTrigger: { type: 'NONE', targetId: null },
+      };
+    }
+    const summary = activeMedications.map((m) => `${m.name} ${m.dosage} at ${m.scheduleTime}`).join(', ');
     return {
       handled: true,
       intent: 'medication_factual',
@@ -1463,7 +1496,7 @@ export async function handleVoice(transcript, options = {}) {
     });
     if (sosResult && sosResult.intent === 'emergency') {
       logger.markFastPath(sosResult.intent);
-      const detectedSosLang = detectLanguageFromText(cleanText, fallbackIsoLang);
+      const detectedSosLang = lang;
       if (typeof onSentence === 'function') onSentence(sosResult.reply, detectedSosLang);
       if (typeof onToken === 'function') onToken(sosResult.reply, sosResult.reply);
       return {
@@ -1483,41 +1516,11 @@ export async function handleVoice(transcript, options = {}) {
     }
   }
 
-  // 2. Multilingual Keyword Router fast-path (No LLM)
-  const keywordRoute = options.skipFastPath
-    ? null
-    : routeKeywordIntent(cleanText, fallbackIsoLang, medications);
-  if (keywordRoute) {
-    logger.markFastPath(keywordRoute.intent);
-    if (typeof onSentence === 'function') {
-      onSentence(keywordRoute.reply, keywordRoute.language);
-    }
-    if (typeof onToken === 'function') {
-      onToken(keywordRoute.reply, keywordRoute.reply);
-    }
-    return {
-      intent: keywordRoute.intent,
-      language: keywordRoute.language,
-      reply: keywordRoute.reply,
-      actionTrigger:
-        keywordRoute.intent === 'query_medicines'
-          ? { type: 'CONFIRM_MEDICATION', targetId: null }
-          : { type: 'NONE', targetId: null },
-      fastPath: true,
-      retrievedFactIds: [],
-      retrievalMs: 0,
-      intentKey: UNKNOWN_INTENT_KEY,
-      repeatCount: 0,
-      isRepeat: false,
-      shouldFlag: false,
-      logger,
-    };
-  }
-
-  // 3. Legacy FAST-PATH (time/date, who is, routine)
+  // 2. Legacy FAST-PATH (time/date, who is, routine)
   const fastPathResult = options.skipFastPath
     ? null
     : checkFastPath(cleanText, lang, {
+        medications,
         routines: options.routines,
         routineLogs: options.routineLogs,
         nowUTC: options.nowUTC,
@@ -1536,7 +1539,7 @@ export async function handleVoice(transcript, options = {}) {
       repeatMeta.key !== UNKNOWN_INTENT_KEY
         ? prependWarmPhrase(fastPathResult.reply, repeatMeta.repeatCount)
         : fastPathResult.reply;
-    const detectedFastLang = detectLanguageFromText(cleanText, fallbackIsoLang);
+    const detectedFastLang = lang;
     if (typeof onSentence === 'function') {
       onSentence(finalReply, detectedFastLang);
     }
@@ -1661,10 +1664,10 @@ export async function handleVoice(transcript, options = {}) {
     result.model === 'canned'
       ? {
           intent: 'chat',
-          language: detectLanguageFromText(cleanText, fallbackIsoLang),
-          reply: REPLIES.unknown[detectLanguageFromText(cleanText, fallbackIsoLang)] || result.text,
+          language: lang,
+          reply: REPLIES.unknown[lang] || REPLIES.unknown[fallbackIsoLang] || result.text,
         }
-      : parseAndValidateLlmResponse(result.text, cleanText, fallbackIsoLang, medications);
+      : parseLlmJsonReply(result.text, fallbackIsoLang);
 
   if (typeof onToken === 'function') {
     onToken(validated.reply, validated.reply);
