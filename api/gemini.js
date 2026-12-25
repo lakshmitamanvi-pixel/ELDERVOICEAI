@@ -1,4 +1,5 @@
 import { GoogleGenAI } from '@google/genai';
+import { generateWithFallback, generateStreamWithFallback } from '../lib/llm.js';
 
 const DEFAULT_RATE_LIMIT_MAX = 60;
 const DEFAULT_RATE_LIMIT_WINDOW_MS = 60_000;
@@ -146,8 +147,11 @@ export default async function handler(req, res, deps = {}) {
   }
 
   const apiKey = getServerApiKey(env);
+  const groqKey = String(env.GROQ_API_KEY || '').trim();
   const client = deps.client || (apiKey ? new GoogleGenAI({ apiKey }) : null);
-  if (!client) {
+  const actionGuess = String(req?.body?.action || req?.query?.action || 'generateContent');
+  const needsGeminiClient = actionGuess === 'listModels' || actionGuess === 'embedContent';
+  if (!client && (needsGeminiClient || !groqKey)) {
     console.error('[api/gemini] 503: Gemini service is not configured on the server (missing GEMINI_API_KEY).');
     return res.status(503).json({
       error: 'Gemini service is not configured on the server.',
@@ -205,25 +209,25 @@ export default async function handler(req, res, deps = {}) {
         return res.status(413).json({ error: 'Request payload exceeds maximum allowed size.' });
       }
       const abortController = new AbortController();
-      const timeoutTimer = setTimeout(() => abortController.abort(), 30_000);
       if (typeof req?.on === 'function') {
         req.on('close', () => abortController.abort());
       }
 
-      const resp = await client.models.generateContent({
+      const resp = await generateWithFallback({
         model: String(model),
         contents,
-        config: {
-          ...sanitizeConfig(config),
-          abortSignal: abortController.signal,
-        },
+        config: sanitizeConfig(config),
+        env,
+        client,
+        fetchImpl: deps.fetchImpl,
+        signal: abortController.signal,
       });
-      clearTimeout(timeoutTimer);
       return res.status(200).json({
         text: resp?.text || '',
         candidates: resp?.candidates || [],
         promptFeedback: resp?.promptFeedback || null,
         usageMetadata: resp?.usageMetadata || null,
+        provider: resp?.provider || 'gemini',
       });
     }
 
@@ -237,18 +241,18 @@ export default async function handler(req, res, deps = {}) {
       }
 
       const abortController = new AbortController();
-      const timeoutTimer = setTimeout(() => abortController.abort(), 30_000);
       if (typeof req?.on === 'function') {
         req.on('close', () => abortController.abort());
       }
 
-      const stream = await client.models.generateContentStream({
+      const { stream } = await generateStreamWithFallback({
         model: String(model),
         contents,
-        config: {
-          ...sanitizeConfig(config),
-          abortSignal: abortController.signal,
-        },
+        config: sanitizeConfig(config),
+        env,
+        client,
+        fetchImpl: deps.fetchImpl,
+        signal: abortController.signal,
       });
 
       res.status(200);
@@ -273,7 +277,6 @@ export default async function handler(req, res, deps = {}) {
         console.error(`[api/gemini] Stream error status=${status} model=${model}: ${message}`);
         res.write(`${JSON.stringify({ error: { status, message } })}\n`);
       } finally {
-        clearTimeout(timeoutTimer);
         res.end();
       }
       return;
