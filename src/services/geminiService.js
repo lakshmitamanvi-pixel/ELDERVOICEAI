@@ -133,13 +133,33 @@ const createProxyError = (status, message) => {
 
 let persistentAiClient = null;
 
+const DEFAULT_FETCH_TIMEOUT_MS = 30000;
+const DEFAULT_RETRY_DELAYS_MS = [1000, 2000, 4000];
+
+const fetchWithTimeout = async (url, fetchOptions = {}, timeoutMs = DEFAULT_FETCH_TIMEOUT_MS) => {
+  const controller = new AbortController();
+  const externalSignal = fetchOptions.signal;
+  const onExternalAbort = () => controller.abort();
+  if (externalSignal) {
+    if (externalSignal.aborted) controller.abort();
+    else externalSignal.addEventListener('abort', onExternalAbort, { once: true });
+  }
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    return await fetch(url, { ...fetchOptions, signal: controller.signal });
+  } finally {
+    clearTimeout(timer);
+    if (externalSignal) externalSignal.removeEventListener('abort', onExternalAbort);
+  }
+};
+
 export const getPersistentClient = () => {
   if (persistentAiClient) return persistentAiClient;
 
   persistentAiClient = {
     models: {
       async list() {
-        const response = await fetch(getGeminiEndpoint(), {
+        const response = await fetchWithTimeout(getGeminiEndpoint(), {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ action: 'listModels' }),
@@ -154,7 +174,7 @@ export const getPersistentClient = () => {
 
       async generateContent({ model, contents, config = {} }) {
         const { abortSignal, ...restConfig } = config || {};
-        const response = await fetch(getGeminiEndpoint(), {
+        const response = await fetchWithTimeout(getGeminiEndpoint(), {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           signal: abortSignal,
@@ -1089,6 +1109,8 @@ export async function call_llm(prompt, options = {}) {
     logger,
     primaryTimeoutMs = PRIMARY_TIMEOUT_MS,
     fallbackTimeoutMs = FALLBACK_TIMEOUT_MS,
+    totalTimeoutMs = Math.max(FALLBACK_TIMEOUT_MS, 25000),
+    retryDelaysMs = DEFAULT_RETRY_DELAYS_MS,
     jsonMode = false,
     responseSchema = RESPONSE_SCHEMA,
   } = options;
@@ -1149,6 +1171,12 @@ export async function call_llm(prompt, options = {}) {
         abortController.abort();
       }
     }, ttftTimeoutMs);
+
+    const effectiveTotalTimeoutMs = Math.max(ttftTimeoutMs, totalTimeoutMs);
+    const totalTimer = setTimeout(() => {
+      timedOut = true;
+      abortController.abort();
+    }, effectiveTotalTimeoutMs);
 
     const splitter = new SentenceBoundarySplitter((s) => {
       spokenSentencesCount++;
@@ -1245,6 +1273,7 @@ export async function call_llm(prompt, options = {}) {
       }
 
       clearTimeout(ttftTimer);
+      clearTimeout(totalTimer);
 
       logGeminiRawDebug({
         model: modelName,
@@ -1314,32 +1343,36 @@ export async function call_llm(prompt, options = {}) {
       };
     } catch (err) {
       clearTimeout(ttftTimer);
+      clearTimeout(totalTimer);
       const classified = classifyError(err, timedOut);
       err.errorType = classified.errorType;
       err.statusCode = classified.statusCode;
       err.failureReason = classified.failureReason;
       err.spokenSentencesCount = spokenSentencesCount;
+      console.error(
+        `[geminiService] API error status=${classified.statusCode} model=${modelName} message=${err?.message || String(err)}`
+      );
       throw err;
     }
   };
 
   const runWithTransientRetry = async (modelName, ttftTimeoutMs, role, promptOverride = null) => {
-    try {
-      return await runModelStream(modelName, ttftTimeoutMs, role, promptOverride);
-    } catch (err) {
-      const msg = String(err?.message || '').toLowerCase();
-      const isTransient =
-        !getInjectedFailure(role) &&
-        (err?.errorType === 'TIMEOUT' ||
-          err?.statusCode === 408 ||
-          err?.statusCode === 503 ||
-          msg.includes('503') ||
-          msg.includes('unavailable') ||
-          msg.includes('terminated'));
-      if (!isTransient) throw err;
-      console.warn(`[geminiService] Transient error on ${modelName} (${err.message}); retrying once...`);
-      await new Promise((r) => setTimeout(r, 500));
-      return await runModelStream(modelName, Math.max(ttftTimeoutMs, 12000), role, promptOverride);
+    const maxRetries = Array.isArray(retryDelaysMs) ? retryDelaysMs.length : 0;
+    for (let attempt = 0; attempt <= maxRetries; attempt++) {
+      try {
+        return await runModelStream(modelName, ttftTimeoutMs, role, promptOverride);
+      } catch (err) {
+        const status = Number(err?.statusCode || err?.status || 0);
+        const isRetryable = !getInjectedFailure(role) && (status === 503 || status === 429);
+        if (!isRetryable || attempt >= maxRetries) {
+          throw err;
+        }
+        const delayMs = retryDelaysMs[attempt];
+        console.warn(
+          `[geminiService] Retry ${attempt + 1}/${maxRetries} on model=${modelName} status=${status} after ${delayMs}ms: ${err.message}`
+        );
+        await new Promise((r) => setTimeout(r, delayMs));
+      }
     }
   };
 

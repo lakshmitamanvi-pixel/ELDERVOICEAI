@@ -25,6 +25,12 @@ const LOCALE_ALIASES = Object.freeze({
   'te-in': SUPPORTED_LOCALES.TELUGU,
   'es': 'es-ES',
   'es-es': 'es-ES',
+  'fr': 'fr-FR',
+  'fr-fr': 'fr-FR',
+  'de': 'de-DE',
+  'de-de': 'de-DE',
+  'zh': 'zh-CN',
+  'zh-cn': 'zh-CN',
 });
 
 // Default settings optimized for elderly comprehension

@@ -1,0 +1,303 @@
+{
+  "en": {
+    "medicines": [
+      "medicine",
+      "medicines",
+      "med",
+      "meds",
+      "medication",
+      "medications",
+      "tablet",
+      "tablets",
+      "pill",
+      "pills",
+      "prescription",
+      "prescriptions"
+    ],
+    "memories": [
+      "memory",
+      "memories",
+      "people",
+      "family",
+      "photo",
+      "photos",
+      "picture",
+      "pictures",
+      "loved ones"
+    ],
+    "openVerbs": [
+      "open",
+      "show",
+      "go to",
+      "view",
+      "see",
+      "display"
+    ],
+    "queryWords": [
+      "what",
+      "which",
+      "when",
+      "today",
+      "due",
+      "schedule",
+      "scheduled",
+      "list",
+      "dose",
+      "dosage",
+      "did i take",
+      "have i taken",
+      "did i miss"
+    ]
+  },
+  "hi": {
+    "medicines": [
+      "दवाई",
+      "दवाइयां",
+      "दवाइयाँ",
+      "दवा",
+      "दवाएं",
+      "गोली",
+      "गोलियां",
+      "गोलियाँ",
+      "dawai",
+      "dawaiyan",
+      "dawa",
+      "dava",
+      "goli",
+      "goliya",
+      "goliyan"
+    ],
+    "memories": [
+      "याद",
+      "यादें",
+      "पुरानी यादें",
+      "परिवार",
+      "लोग",
+      "फोटो",
+      "तस्वीर",
+      "तस्वीरें",
+      "yaad",
+      "yaadein",
+      "purani yaadein",
+      "parivar",
+      "log",
+      "photo"
+    ],
+    "openVerbs": [
+      "खोलो",
+      "खोलें",
+      "दिखाओ",
+      "दिखाएं",
+      "जाओ",
+      "kholo",
+      "kholen",
+      "dikhao",
+      "dikhaen",
+      "jao"
+    ],
+    "queryWords": [
+      "क्या",
+      "कौन",
+      "कौन सी",
+      "कब",
+      "आज",
+      "ली",
+      "खाई",
+      "kya",
+      "kaun",
+      "kaun si",
+      "kab",
+      "aaj",
+      "li",
+      "khai"
+    ]
+  },
+  "te": {
+    "medicines": [
+      "మందు",
+      "మందులు",
+      "మాత్ర",
+      "మాత్రలు",
+      "ఔషధం",
+      "mandu",
+      "mandulu",
+      "matra",
+      "matralu"
+    ],
+    "memories": [
+      "జ్ఞాపకం",
+      "జ్ఞాపకాలు",
+      "పాత జ్ఞాపకాలు",
+      "కుటుంబం",
+      "కుటుంబ సభ్యులు",
+      "మనుషులు",
+      "ఫోటో",
+      "ఫోటోలు",
+      "gnapakam",
+      "gnapakalu",
+      "kutumbam",
+      "photolu"
+    ],
+    "openVerbs": [
+      "తెరవండి",
+      "చూపించు",
+      "చూపించండి",
+      "వెళ్ళండి",
+      "teravandi",
+      "chupinchu",
+      "chupinchandi",
+      "vellandi"
+    ],
+    "queryWords": [
+      "ఏమి",
+      "ఏమిటి",
+      "ఏ",
+      "ఎప్పుడు",
+      "ఈరోజు",
+      "తీసుకున్నానా",
+      "emi",
+      "emiti",
+      "eppudu",
+      "eroju",
+      "eesari",
+      "teesukunnana"
+    ]
+  },
+  "es": {
+    "medicines": [
+      "medicina",
+      "medicinas",
+      "medicamento",
+      "medicamentos",
+      "pastilla",
+      "pastillas",
+      "píldora",
+      "píldoras"
+    ],
+    "memories": [
+      "memoria",
+      "memorias",
+      "recuerdo",
+      "recuerdos",
+      "familia",
+      "personas",
+      "fotos"
+    ],
+    "openVerbs": [
+      "abrir",
+      "abre",
+      "mostrar",
+      "muestra",
+      "ir a",
+      "ver"
+    ],
+    "queryWords": [
+      "qué",
+      "que",
+      "cuál",
+      "cual",
+      "cuándo",
+      "cuando",
+      "hoy",
+      "tomé",
+      "tome"
+    ]
+  },
+  "fr": {
+    "medicines": [
+      "médicament",
+      "médicaments",
+      "medicament",
+      "medicaments",
+      "pilule",
+      "pilules",
+      "comprimé",
+      "comprimés"
+    ],
+    "memories": [
+      "souvenir",
+      "souvenirs",
+      "mémoire",
+      "famille",
+      "gens",
+      "photos"
+    ],
+    "openVerbs": [
+      "ouvrir",
+      "ouvre",
+      "montrer",
+      "montre",
+      "aller à",
+      "voir"
+    ],
+    "queryWords": [
+      "quel",
+      "quels",
+      "quelle",
+      "quelles",
+      "quand",
+      "aujourd'hui",
+      "pris"
+    ]
+  },
+  "de": {
+    "medicines": [
+      "medizin",
+      "medikament",
+      "medikamente",
+      "tablette",
+      "tabletten",
+      "pille",
+      "pillen"
+    ],
+    "memories": [
+      "erinnerung",
+      "erinnerungen",
+      "familie",
+      "leute",
+      "fotos"
+    ],
+    "openVerbs": [
+      "öffnen",
+      "öffne",
+      "zeigen",
+      "zeige",
+      "gehe zu"
+    ],
+    "queryWords": [
+      "was",
+      "welche",
+      "wann",
+      "heute",
+      "genommen"
+    ]
+  },
+  "zh": {
+    "medicines": [
+      "药",
+      "药物",
+      "药片",
+      "药品"
+    ],
+    "memories": [
+      "回忆",
+      "记忆",
+      "家人",
+      "家庭",
+      "照片"
+    ],
+    "openVerbs": [
+      "打开",
+      "查看",
+      "显示",
+      "去"
+    ],
+    "queryWords": [
+      "什么",
+      "哪些",
+      "什么时候",
+      "今天",
+      "吃了吗"
+    ]
+  }
+}

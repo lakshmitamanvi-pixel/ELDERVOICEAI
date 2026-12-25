@@ -148,6 +148,7 @@ export default async function handler(req, res, deps = {}) {
   const apiKey = getServerApiKey(env);
   const client = deps.client || (apiKey ? new GoogleGenAI({ apiKey }) : null);
   if (!client) {
+    console.error('[api/gemini] 503: Gemini service is not configured on the server (missing GEMINI_API_KEY).');
     return res.status(503).json({
       error: 'Gemini service is not configured on the server.',
     });
@@ -203,11 +204,21 @@ export default async function handler(req, res, deps = {}) {
       if (!validateContentsSize(contents)) {
         return res.status(413).json({ error: 'Request payload exceeds maximum allowed size.' });
       }
+      const abortController = new AbortController();
+      const timeoutTimer = setTimeout(() => abortController.abort(), 30_000);
+      if (typeof req?.on === 'function') {
+        req.on('close', () => abortController.abort());
+      }
+
       const resp = await client.models.generateContent({
         model: String(model),
         contents,
-        config: sanitizeConfig(config),
+        config: {
+          ...sanitizeConfig(config),
+          abortSignal: abortController.signal,
+        },
       });
+      clearTimeout(timeoutTimer);
       return res.status(200).json({
         text: resp?.text || '',
         candidates: resp?.candidates || [],
@@ -226,6 +237,7 @@ export default async function handler(req, res, deps = {}) {
       }
 
       const abortController = new AbortController();
+      const timeoutTimer = setTimeout(() => abortController.abort(), 30_000);
       if (typeof req?.on === 'function') {
         req.on('close', () => abortController.abort());
       }
@@ -258,8 +270,10 @@ export default async function handler(req, res, deps = {}) {
       } catch (streamErr) {
         const status = streamErr?.status || streamErr?.statusCode || 500;
         const message = streamErr?.message || 'Upstream stream error';
+        console.error(`[api/gemini] Stream error status=${status} model=${model}: ${message}`);
         res.write(`${JSON.stringify({ error: { status, message } })}\n`);
       } finally {
+        clearTimeout(timeoutTimer);
         res.end();
       }
       return;
@@ -269,8 +283,10 @@ export default async function handler(req, res, deps = {}) {
   } catch (err) {
     const status = Number(err?.status || err?.statusCode) || 500;
     const safeStatus = status >= 400 && status < 600 ? status : 500;
+    const message = err?.message || 'Gemini proxy request failed.';
+    console.error(`[api/gemini] Error status=${safeStatus} action=${action} model=${body?.model || 'N/A'}: ${message}`);
     return res.status(safeStatus).json({
-      error: err?.message || 'Gemini proxy request failed.',
+      error: message,
     });
   }
 }

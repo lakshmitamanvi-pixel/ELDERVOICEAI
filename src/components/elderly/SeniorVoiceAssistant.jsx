@@ -11,12 +11,19 @@ import {
   subscribeFallback,
   submitManualInput,
   TTSPipeline,
+  normalizeLocale,
 } from '../../services/speechService.js';
 import { handleVoice, LatencyLogger, FILLER_TIMEOUT_MS } from '../../services/geminiService.js';
 import { sendEmergencyEmailAlert } from '../../services/email.js';
 import { logActivityEvent, logSosTriggered } from '../../services/loggingService.js';
 import { SUPPORTED_LANGUAGES, getTranslation } from '../../utils/multilingual.js';
 import { matchVoiceNavigationIntent, matchPhotoVoiceIntent } from '../../utils/seniorNavigation.js';
+import { detectLanguageFromText } from '../../utils/keywordRouter.js';
+
+const INTENT_TO_PANEL = Object.freeze({
+  open_medicines: 'medicines',
+  open_memories: 'memories',
+});
 
 export const SeniorVoiceAssistant = forwardRef(({ onAssistantResponse, onListeningChange, onInputFocusChange, onProcessingChange, onRoutineDone, onNavigate, familyMembers = [] }, ref) => {
   const [isListening, setIsListening] = useState(false);
@@ -79,7 +86,7 @@ export const SeniorVoiceAssistant = forwardRef(({ onAssistantResponse, onListeni
     }
 
     const navMatch = onNavigate ? matchVoiceNavigationIntent(spokenText) : null;
-    if (navMatch) {
+    if (navMatch && navMatch.screen !== 'medicines' && navMatch.screen !== 'memories') {
       setTranscript(spokenText);
       setAiResponse(navMatch.spokenConfirmation);
       if (speechEnabled && isSpeechSynthesisSupported()) {
@@ -117,7 +124,7 @@ export const SeniorVoiceAssistant = forwardRef(({ onAssistantResponse, onListeni
     }, FILLER_TIMEOUT_MS);
 
     try {
-      const { intent, reply, fastPath, error: voiceError } = await handleVoice(spokenText, {
+      const { intent, language: detectedLanguage, reply, fastPath, error: voiceError } = await handleVoice(spokenText, {
         lang: selectedLanguage,
         logger,
         onToken: (token, accumulated) => {
@@ -128,8 +135,10 @@ export const SeniorVoiceAssistant = forwardRef(({ onAssistantResponse, onListeni
           clearTimeout(fillerTimer);
           setIsProcessing(false);
         },
-        onSentence: (sentence) => {
+        onSentence: (sentence, sentenceLang) => {
           if (speechEnabled && isSpeechSynthesisSupported()) {
+            const ttsLocale = normalizeLocale(sentenceLang || detectedLanguage || selectedLanguage);
+            ttsPipeline.lang = ttsLocale;
             ttsPipeline.enqueue(sentence);
           }
         },
@@ -151,8 +160,13 @@ export const SeniorVoiceAssistant = forwardRef(({ onAssistantResponse, onListeni
         onAssistantResponse({ prompt: spokenText, response: reply, intent });
       }
 
+      // Panel navigation depends ONLY on "intent" enum, never on "reply" text
+      if (onNavigate && INTENT_TO_PANEL[intent]) {
+        onNavigate(INTENT_TO_PANEL[intent]);
+      }
+
       // Contextual UI actions triggered off classified intent
-      if (intent === 'emergency') {
+      if (intent === 'emergency' || intent === 'open_sos') {
         const sosButton = document.querySelector('button[aria-label*="Emergency"]');
         const sosSection = document.getElementById('emergency-heading');
         const target = sosButton || sosSection;
@@ -174,7 +188,7 @@ export const SeniorVoiceAssistant = forwardRef(({ onAssistantResponse, onListeni
         }).catch((alertErr) => {
           console.warn('[SeniorVoiceAssistant] Caregiver alert dispatch note:', alertErr);
         });
-      } else if (intent === 'medication') {
+      } else if (intent === 'medication' || intent === 'query_medicines') {
         const medSection = document.getElementById('medications-heading');
         if (medSection) {
           medSection.scrollIntoView({ behavior: 'smooth', block: 'center' });
@@ -199,7 +213,8 @@ export const SeniorVoiceAssistant = forwardRef(({ onAssistantResponse, onListeni
       const fallback = 'I am listening. Please speak again whenever you are ready.';
       setAiResponse(fallback);
       if (speechEnabled && isSpeechSynthesisSupported()) {
-        await speak(fallback, selectedLanguage, { rate: 0.9, pitch: 1.0 });
+        const fallbackLocale = normalizeLocale(detectLanguageFromText(spokenText, selectedLanguage));
+        await speak(fallback, fallbackLocale, { rate: 0.9, pitch: 1.0 });
       }
       logger.printSummary();
     } finally {
